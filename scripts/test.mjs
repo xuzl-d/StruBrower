@@ -71,6 +71,7 @@ try {
   await run(process.execPath, ['scripts/ai-test.mjs']);
   await run(process.execPath, ['scripts/ai-conversation-test.mjs']);
   await run(process.execPath, ['scripts/ai-attachments-test.mjs']);
+  await run(process.execPath, ['scripts/vision-schema-test.mjs']);
   await run(process.execPath, ['scripts/ai-provider-test.mjs']);
   await run(process.execPath, ['scripts/message-limits-test.mjs']);
   await run(process.execPath, ['scripts/orchestrator-test.mjs']);

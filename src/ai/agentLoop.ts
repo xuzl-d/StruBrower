@@ -217,6 +217,18 @@ function normalizeCriteria(raw: unknown): string[] {
     .map((item) => item.trim().slice(0, 200));
 }
 
+/**
+ * 照图建模时，验收清单必须有一条「整体轮廓与关键件位置对齐原图」的硬标准。
+ * 模型首轮常只写「做得像 / 细节到位」这类软条目，这里确定性补一条，避免后面自己夸自己。
+ * 只在模型已经给出清单、且有参考图时补；已含同类条目或清单已满则不重复补，不替模型造清单。
+ */
+function withReferenceCriteria(criteria: string[], hasReference: boolean): string[] {
+  if (!hasReference || !criteria.length || criteria.length >= 8) return criteria;
+  const mentionsReference = criteria.some((item) => /参考|原图|照片|轮廓|关键件|整体比例|整体位置/.test(item));
+  if (mentionsReference) return criteria;
+  return [...criteria, '整体轮廓比例与关键件位置和用户原始参考图一致，左右对称关系正确'];
+}
+
 export function extractActions(decision: AgentDecision, canMeasure = true, canTool = true): AgentActions {
   const actions: AgentActions = {
     ops: [], views: [], measures: [], serverCalls: [], criteria: [], finish: false, finishNote: '',
@@ -446,7 +458,7 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
 
     const actions = extractActions(decision, Boolean(deps.measure), Boolean(deps.callTool));
     if (actions.criteria.length) {
-      criteria = actions.criteria;
+      criteria = withReferenceCriteria(actions.criteria, (deps.referenceImages?.length ?? 0) > 0);
       verifyIdle = 0;
     }
 

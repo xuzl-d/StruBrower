@@ -573,6 +573,51 @@ check('默认步数上限足够收敛', MAX_AGENT_STEPS >= 8, MAX_AGENT_STEPS);
   check('提示词要求未全过不得收工', Boolean(calls[1]?.text.includes('未全过不得写 done')), calls[1]?.text?.slice(0, 500));
 }
 
+// ── 16b. 照图建模：首轮清单自动补一条轮廓对齐硬标准 ────────────
+{
+  const criteria = ['主体是车斗', '四个支腿落地'];
+  const { plan } = scripted([
+    { reply: '建好了', ops: [{ op: 'addSolid' }], criteria },
+    { reply: '核对完了', done: true },
+  ]);
+  const withRef = await runAgentLoop(first, {
+    goal: '照着图做个手推车',
+    plan,
+    apply: async () => ({ note: '已应用' }),
+    inspect: async (views) => views.map((view) => shot(view.label)),
+    referenceImages: ['ref1'],
+    stopped: () => false,
+  });
+  check('有参考图时清单补入轮廓对齐项', withRef.criteria.length === criteria.length + 1
+    && withRef.criteria.some((item) => item.includes('参考图')), withRef.criteria);
+
+  const noRef = await runAgentLoop(first, {
+    goal: '做个手推车',
+    plan: scripted([
+      { reply: '建好了', ops: [{ op: 'addSolid' }], criteria },
+      { reply: '核对完了', done: true },
+    ]).plan,
+    apply: async () => ({ note: '已应用' }),
+    inspect: async (views) => views.map((view) => shot(view.label)),
+    stopped: () => false,
+  });
+  check('无参考图时不补清单项', noRef.criteria.join('|') === criteria.join('|'), noRef.criteria);
+
+  const alreadyHas = ['整体轮廓与参考图一致', '支腿落地'];
+  const dup = await runAgentLoop(first, {
+    goal: '照着图做个车',
+    plan: scripted([
+      { reply: '建好了', ops: [{ op: 'addSolid' }], criteria: alreadyHas },
+      { reply: '核对完了', done: true },
+    ]).plan,
+    apply: async () => ({ note: '已应用' }),
+    inspect: async (views) => views.map((view) => shot(view.label)),
+    referenceImages: ['ref1'],
+    stopped: () => false,
+  });
+  check('清单已含对齐项时不重复补', dup.criteria.join('|') === alreadyHas.join('|'), dup.criteria);
+}
+
 // ── 17. 独立验收：驳回后继续改，反复驳回则明确停下 ──────────────
 {
   const criteria = ['护网是带弧度的罩子'];

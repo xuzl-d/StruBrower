@@ -172,6 +172,66 @@ AI 面板支持**上传 / 粘贴 / 拖入图片**（最多 4 张，单张 4 MB�
 
 `shape` 限定在内核支持的 14 种形状里（见下节），`material` 优先用 14 个预设名。
 
+### 看图拆解配方（从照片到部件树）
+
+借鉴 img2threejs 的分层观察法，但**产物仍是你自己的 ops 特征树**——不生成自由 Three.js 代码。核心是「看图那一刻拆得准」，拆错了后面再精细也救不回来。
+
+**三层拆解顺序**（先观察后推断，别跳步）：
+
+1. **宏观**：这是什么物体、主轴沿哪个轴、最长边方向、整体轮廓的最大转折。先定主体——体积最大、决定主轮廓、被最多零件依附的那块；桌子/框架这类没有单一曲面的，主体是结构骨架。
+2. **中观**：逐一列出主要附属件，每件都要说清「装在主体的哪个面、怎么连」（同轴 / 贴合 / 嵌入 / 绕轴阵列），左右成对的标出来。规格里的 `attach`、`position` 字段就是写这个。
+3. **微观**：孔、槽、倒角、分模线、Array 数量、材质配色。这一步才做，且必须服务于已确认的轮廓。
+
+全程用 **3D 对象空间**描述（同轴、沿 Z、绕 X 阵列），不要用「图片左边 / 上方」这类 2D 图像空间的词——那会把透视当几何。
+
+**三条硬门槛**（都已有内核/工具支撑，不用改代码）：
+
+- **左右对称件用 `mirror`**：轮、翼、腿、机臂、后视镜只写一侧，另一侧用 `{ "shape": "box", ..., "pattern": { "type": "mirror", "axis": "x", "center": [x,0,0] } }`。内核生成真反射矩阵、翻转三角形绕序、法线取反，并有 signedVolume 断言兜底。手抄第二侧坐标的符号写反不会报错，会得到同侧两份——这是静默失败，mirror 能消掉它。环向重复用 `circular`，一排用 `linear`。
+- **附属件锚点要量**：摆位前用 `measure` 的 `surface` 查父件在安装点的表面位置，摆完后 `gap` 查是否悬浮/穿插；`gap` 覆盖不到的次要件按目视并说明「未验证」，不许声称已测量。左右成对的两件各查一次。
+- **单图置信度分档**：`parts[].confidence`：`visible`（直接可见且尺寸可靠）/ `estimated`（可见但按比例估）/ `hidden`（被遮挡或背面，只能按同类物体推测）。背面、内部、被挡住的件照样列出来供参考，但标 estimated/hidden，不能算已核实；没有置信度字段时按 uncertain 处理。`reply` 里用一句话说明哪些尺寸是估的。
+
+**完整示例**（对称+附属件+置信度都齐）：
+
+```jsonc
+// 视觉规格（vision.js 产出，尺寸 mm）
+{ "object": "双轮手推车", "orientation": "车体长轴沿 X，两轮左右对称于 X=0",
+  "viewpoint": "前侧三分之四视角",
+  "bbox_mm": { "length": 620, "width": 480, "height": 950 },
+  "parts": [
+    { "name": "车斗", "shape": "roundedBox", "size_mm": { "width": 480, "depth": 620, "height": 320 },
+      "position": "底盘 z=380，长轴沿 X", "confidence": "visible" },
+    { "name": "支腿", "shape": "tube", "size_mm": { "radius": 16, "height": 380 },
+      "position": "车斗四角向下到地面", "confidence": "visible" },
+    { "name": "左轮", "shape": "torus", "size_mm": { "radius": 160, "tube": 45 },
+      "position": "轴线沿 Y，中心 x=-250,z=160", "confidence": "visible",
+      "attach": "轮轴穿入支腿下端的轴承座" },
+    { "name": "推手", "shape": "tube", "size_mm": { "radius": 14, "height": 300 },
+      "position": "车斗后端 +X 向上后倾", "confidence": "hidden",
+      "attach": "焊接在车斗后上沿" }
+  ],
+  "details": ["两轮关于 X=0 镜像，不是旋转复制"],
+  "uncertain": ["推手被车斗挡住，倾角按常见手推车估"]
+}
+```
+
+```jsonc
+// 建模模型照此落成 ops：主体 + 镜像轮 + 锚点自检
+[
+  { "op": "addSolid", "name": "双轮手推车", "features": [
+    { "shape": "roundedBox", "label": "车斗", "width": 0.62, "depth": 0.48, "height": 0.32, "translate": [0,0,0.38] },
+    { "shape": "tube", "label": "支腿", "radius": 0.016, "height": 0.38,
+      "translate": [0.22,0.19,0.19], "pattern": { "type": "linear", "count": 4, "step": [0,0.38,0] } },
+    { "shape": "torus", "label": "左轮", "radius": 0.16, "tube": 0.045,
+      "rotate": [90,0,0], "translate": [-0.25,0,0.16],
+      "pattern": { "type": "mirror", "axis": "x", "center": [0,0,0] } }
+  ]}
+]
+// 同一轮 inspect + measure: [{type:'surface',feature:'支腿',axis:'y',at:[0.22,0.19]},
+//                             {type:'gap',a:'左轮',b:'支腿'}]
+```
+
+判定标准：reply 开头写了「主体=…（依据）」；对称件用了 mirror；每个附属件有连接说明且关键的量过 gap；hidden/estimated 件有说明。四条都满足才算拆对了。
+
 ## 附带文本文件（txt / md / json / csv / 代码）
 
 输入框左边的 **＋** 除了图片，还能收「本来就是文字」的文件：`txt / md / json / csv / tsv / log / yml / yaml / xml / ini / toml`、

@@ -203,6 +203,11 @@ const VISION_SYSTEM = `你是资深工业设计师 + 机械制图读图员。用
 8. 同时有参考图和模型截图时，在 comparison 中列出可见差异，优先比较整体轮廓、比例、部件数量与位置、颜色和明显细节，并提出具体修改方向。不要把看不见的部分当作已核实。
 9. 只有模型截图时，描述当前模型供建模模型检查，不要假装有参考图。多张参考图确实是同一物体的不同视角时才合并规格。
 10. 记录可见视角、主轮廓的转折与凹凸、重要零件的相对位置与连接关系；按整体轮廓、比例、关键部件、细节的顺序提供建模信息，遮挡部分放进 uncertain。
+11. 按三层顺序拆解，别一上来就报细节：先看整体轮廓与主轴（物体是什么朝向、最长边沿哪个轴、主体是哪一块），
+   再看中观部件（承力主体 + 主要附属件，每个都要说清它装在主体的哪个面、怎么连），最后才看微观细节（孔、槽、倒角、分模线、材质纹理）。
+   每个零件用 3D 对象空间描述（同轴 / 贴合 / 嵌入 / 绕某轴阵列），不要用「图片左边/上方」这种 2D 图像空间的词。
+12. 给每个 part 标 confidence：visible=图上直接可见且尺寸可靠；estimated=可见但尺寸按比例估；hidden=被遮挡或背面，只能按同类物体推测。
+   看不清的背面、内部、被挡住的件照样可以列出来供建模参考，但必须标 hidden 或 estimated，不能当成已核实。
 
 只输出一个 JSON 对象，不要任何解释文字，结构：
 {
@@ -219,7 +224,9 @@ const VISION_SYSTEM = `你是资深工业设计师 + 机械制图读图员。用
       "count": 1,
       "material": "paintWhite",
       "color": "#EEF2F5",
-      "detail": "侧面 6 条竖向散热槽，尾部一圈分模线"
+      "detail": "侧面 6 条竖向散热槽，尾部一圈分模线",
+      "confidence": "visible",
+      "attach": "与握把根部在 z=30 处重叠 5mm"
     }
   ],
   "details": ["夹头为三瓣分体，120° 均布"],
@@ -280,6 +287,8 @@ export function formatAnalysis(spec, { model = '', images = 1 } = {}) {
         num(part?.count) && num(part.count) > 1 ? `数量 ${num(part.count)}` : '',
         part?.material ? `材质 ${part.material}` : '',
         part?.color ? `颜色 ${part.color}` : '',
+        part?.confidence ? `置信度 ${part.confidence}` : '',
+        part?.attach ? `连接 ${part.attach}` : '',
         part?.detail ? `细节 ${part.detail}` : '',
       ].filter(Boolean);
       lines.push(`${index + 1}. ${part?.name ?? '未命名'}｜${bits.join('｜')}`);
