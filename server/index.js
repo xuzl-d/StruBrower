@@ -1786,13 +1786,14 @@ async function handleApi(ctx) {
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'AI 调用失败';
-      // 用户点了「停止」/ 关了页面：不算故障，静默收尾
-      if (!cancel.signal.aborted) {
-        console.warn(`[ai] plan(stream) 失败 ${Date.now() - planStarted}ms provider=${aiProvider.id} model=${aiConfig.model} baseUrl=${aiConfig.baseUrl} images=${images.length} events=${events} :: ${detail.slice(0, 500)}`);
-      }
       // 这次是重试：上一轮的错误气泡先清掉，别越积越多
       dropStaleMessages(session);
-      saveAssistantMessage(session, { reply: `生成中断：${detail}`, error: true });
+      // 用户点了「停止」/ 关了页面：不算故障，别往聊天区留「生成中断：已取消」——
+      // 那会让人以为模型报错，其实只是主动停下，前端会显示「已停止（第 N 步）」。
+      if (!cancel.signal.aborted) {
+        console.warn(`[ai] plan(stream) 失败 ${Date.now() - planStarted}ms provider=${aiProvider.id} model=${aiConfig.model} baseUrl=${aiConfig.baseUrl} images=${images.length} events=${events} :: ${detail.slice(0, 500)}`);
+        saveAssistantMessage(session, { reply: `生成中断：${detail}`, error: true });
+      }
       stream.send({ type: 'error', message: detail });
     } finally {
       finished = true;

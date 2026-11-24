@@ -647,6 +647,8 @@ export default function AiPanel({
    * 新开/切换会话时重置，载入历史时取第一条用户消息。
    */
   const anchorGoalRef = useRef('');
+  /** 最近一次自检形成的验收清单：中途补话开新循环时接着用，别让硬标准清零 */
+  const lastCriteriaRef = useRef<string[]>([]);
 
   /* ---------- 浮窗拖动 / 右侧停靠 ---------- */
   const panelRef = useRef<HTMLElement>(null);
@@ -888,9 +890,13 @@ export default function AiPanel({
       setConversationId(conversation.id);
       rememberConversation(conversation.id);
       setHistoryOpen(false);
-      const loaded = (conversation.messages ?? []).filter((item) => !item.internal).map(toChatMessage);
+      const stored = conversation.messages ?? [];
+      const loaded = stored.filter((item) => !item.internal).map(toChatMessage);
       setMessages(loaded);
       anchorGoalRef.current = loaded.find((item) => item.role === 'user')?.text ?? '';
+      // 刷新页面后也接着用上一次的硬标准：从最近一条带清单的回执里恢复
+      const withCriteria = [...stored].reverse().find((item) => Array.isArray(item.criteria) && item.criteria.length);
+      lastCriteriaRef.current = withCriteria?.criteria?.slice(0, 8) ?? [];
       // 打开历史会话时先给一个估算占用（服务端不调模型算的），否则用户不知道该不该压缩
       setUsage(conversation.usage ?? null);
     } catch (caught) {
@@ -905,6 +911,7 @@ export default function AiPanel({
       rememberConversation(conversation.id);
       setMessages([]);
       setUsage(null);
+      lastCriteriaRef.current = [];
       anchorGoalRef.current = '';
       if (!silent) setHistoryOpen(false);
       setConversations((current) => [{
@@ -1380,6 +1387,8 @@ export default function AiPanel({
         return `已跑满 ${run.steps} 步还没收敛，先停在这里。回复「继续」可以接着改。`;
       case 'repeated':
         return `AI 反复要同样的视角却没有新的修改，已停下避免空转（${tally}）。`;
+      case 'no-action':
+        return `AI 这一轮只给了文字、没有真正动手就结束了（${tally}）。回复「继续」让它接着核对或修改；如果模型总说要测量却不下指令，可以给一句「用 measure 工具量一下」。也可以自己在视口里转一圈确认。`;
       case 'inspect-failed':
         return '视口里没有可看的画面（还没建构件 / 还没渲染完），这次自检跳过了。';
       case 'stopped':
@@ -1506,6 +1515,7 @@ export default function AiPanel({
       const run = await runAgentLoop(firstRound, {
         goal: content,
         originalGoal: anchorGoalRef.current || undefined,
+        initialCriteria: lastCriteriaRef.current,
         referenceImages: userImages,
         referenceThumbs: userThumbs,
         plan: async (round) => {
@@ -1574,6 +1584,8 @@ export default function AiPanel({
           }
         },
       });
+      // 保存本轮清单，供下一句「继续修」继承；中途取消时保留上一份有效的
+      if (run.criteria.length) lastCriteriaRef.current = run.criteria;
       const note = agentNote(run);
       if (note) setMessages((current) => [...current, { id: newId(), role: 'system', text: note }]);
     } catch (caught) {

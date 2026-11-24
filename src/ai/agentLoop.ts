@@ -114,6 +114,11 @@ export interface AgentDeps {
    * 没有单独提供时退回 goal——此时「继续」会被当成需求，容易跑偏。
    */
   originalGoal?: string;
+  /**
+   * 上次自检形成的验收清单：中途补一句「再改改」会开一轮新循环，
+   * 不清空就沿用旧清单，否则独立验收没有硬标准，模型只会反复截图不收尾。
+   */
+  initialCriteria?: string[];
   referenceImages?: string[];
   referenceThumbs?: string[];
   /** 请求模型（前端是流式，测试里可以是假函数） */
@@ -162,8 +167,27 @@ export interface AgentDeps {
  * 真正的无限打转由 MAX_AGENT_IDLE（重复同视角不修改）和 verifyIdle（驳回却不改）兜底，不靠步数硬卡。
  */
 export const MAX_AGENT_STEPS = 12;
+/**
+ * 模型只用文字宣布「现在先量…」却没真正发工具调用时，最多回灌几次提醒把它变成真调用。
+ * 文字不会改变模型，直接 no-action 会让已测出的问题（如扇叶戳出护网）没机会被修。
+ */
+export const MAX_TALK_ONLY = 2;
 /** 连续几次空转（要同样的视角 / 改不动还不改）就判定为打转 */
 export const MAX_AGENT_IDLE = 2;
+/** 只说不做时回灌的提示：明确要求把文字意图变成真正的工具调用 */
+export const TALK_ONLY_NUDGE = '【只说不做】你上一条只是用文字描述了接下来要做的事（例如「现在先量…」），'
+  + '但并没有真正调用任何工具——文字不会改变模型，测量也不会自动发生。'
+  + '请立刻用真正的工具调用继续：要测量就输出 measure（带 requests），要改模型就输出 apply_bim_ops（带 ops），'
+  + '要看看就输出 inspect（带 views），确实全部达标才输出 finish（或 done:true）。不要再只写文字。';
+/** 判断模型是不是嘴上说要做某事、却没有任何工具调用 */
+export function talksAboutDoing(reply: string): boolean {
+  const text = String(reply ?? '').trim();
+  if (!text) return false;
+  return /现在(先|再|来|要)?(量|测|查|看|检查|核对|复[核查]|确认|验证|改|修|调)/.test(text)
+    || /(接下来|下面|然后|先|再|准备|我将|我来|接着)(先|再|来|要)?(量|测|查|看|检查|核对|复[核查]|确认|验证|改|修|调)/.test(text)
+    || /需要(再|先)?(量|测|查|看|检查|核对|复[核查]|确认|验证|修)/.test(text)
+    || /(量|测|核|查|看)一(下|遍)/.test(text);
+}
 /** 每轮复述用户需求时的截断长度：太长会把上下文挤掉，也不能短到语义残缺 */
 export const GOAL_CLIP = 400;
 /** 第一轮改完就说「完成」时，替它挑的默认复核视角（前视 / 右视 / 等轴测） */
@@ -377,13 +401,14 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
   let toolCalls = 0;
   let recalls = 0;
   let idle = 0;
+  let talkOnly = 0;
   let lastViews = '';
   let reply = '';
   let unresolvedApplyFailure = false;
   let lastApplyError = '';
   /** 最近一次成功落地的说明（补拍复核时还要用它告诉模型「图里已经是改完的样子」） */
   let lastApplyNote = '';
-  let criteria: string[] = [];
+  let criteria: string[] = (deps.initialCriteria ?? []).slice(0, 8);
   let verifyFailures = 0;
   let lastVerifyText = '';
   let lastShots: AgentShot[] = [];
@@ -571,6 +596,15 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
         // 只调了只读工具（查资料）也是有效动作：结果已回灌，让它据此继续
         if (toolNotes) {
           round = follow({ toolNotes });
+          continue;
+        }
+        // 只说不做：模型在文字里说「现在先量…/我再看看…」却没发任何工具调用。
+        // 文字不会改变模型，直接 no-action 会静默收工、把已发现的问题丢在半路（风扇 bug）。
+        // 回灌一次把它逼成真正的工具调用；连续多次只说不做才按 no-action 停，避免无限打转。
+        if (!finishRequested && talksAboutDoing(reply) && talkOnly < MAX_TALK_ONLY) {
+          talkOnly += 1;
+          deps.onStage?.({ type: 'tool', step: steps, name: 'nudge', title: '只说不做提醒', ok: false });
+          round = follow({ toolNotes: TALK_ONLY_NUDGE });
           continue;
         }
         return finish('no-action');

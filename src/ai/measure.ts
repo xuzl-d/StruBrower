@@ -218,11 +218,29 @@ function describeEnclosure(session: SolidSession, request: Extract<AiMeasureRequ
     const pass = axisMin(outer, item) <= axisMin(inner, item) - margin && axisMax(outer, item) >= axisMax(inner, item) + margin;
     return `${item}: 外 [${fixed(axisMin(outer, item))}, ${fixed(axisMax(outer, item))}] / 内 [${fixed(axisMin(inner, item))}, ${fixed(axisMax(inner, item))}] ${pass ? '包住' : '未包住'}`;
   });
-  const axialPass = axisMin(outer, axis) <= axisMin(inner, axis) - margin / 2
-    && axisMax(outer, axis) >= axisMax(inner, axis) + margin / 2;
-  rows.push(`${axis}（轴向）: 外 [${fixed(axisMin(outer, axis))}, ${fixed(axisMax(outer, axis))}] / 内 [${fixed(axisMin(inner, axis))}, ${fixed(axisMax(inner, axis))}] ${axialPass ? '盖过两端' : '未盖过两端'}`);
-  const pass = lateral.every((item) => axisMin(outer, item) <= axisMin(inner, item) - margin && axisMax(outer, item) >= axisMax(inner, item) + margin) && axialPass;
-  return `包覆关系 外=${outerRef.name} 内=${innerRef.name}（容差 ${fixed(margin)} m）：\n  ${rows.join('\n  ')}\n判断：${pass ? '外件在三个方向都包住内件，且轴向盖过两端' : '外件没有完整包住内件——若这是防护罩/壳体，说明还没把被包件罩起来'}。这是包围盒判断，不代表曲面贴合。`;
+  // 对扣式弧形罩（风扇前后罩）每片只盖一侧，口沿就在叶片附近：
+  // 要求单片「盖过两端」会让它无论多深都判失败，逼着 AI 无限加深。
+  // 这种情况只需内件完整落在外件的轴向范围内（不再要求两侧各留余量），
+  // 另一侧由配对的罩子负责——是否成笼交给 docking 判断。
+  const isDomeShell = outerRef.parts.some((part) => {
+    const feature = session.features.find((item) => item.id === part.id);
+    return feature?.shape?.shape === 'grille';
+  });
+  const innerLo = axisMin(inner, axis);
+  const innerHi = axisMax(inner, axis);
+  const outerLo = axisMin(outer, axis);
+  const outerHi = axisMax(outer, axis);
+  const axialPass = isDomeShell
+    ? innerLo >= outerLo - margin / 2 && innerHi <= outerHi + margin / 2
+    : outerLo <= innerLo - margin / 2 && outerHi >= innerHi + margin / 2;
+  const axialNote = isDomeShell ? '轴向落在罩体范围内（对扣罩由配对件盖另一侧）' : (axialPass ? '盖过两端' : '未盖过两端');
+  rows.push(`${axis}（轴向）: 外 [${fixed(outerLo)}, ${fixed(outerHi)}] / 内 [${fixed(innerLo)}, ${fixed(innerHi)}] ${axialNote}`);
+  const lateralPass = lateral.every((item) => axisMin(outer, item) <= axisMin(inner, item) - margin && axisMax(outer, item) >= axisMax(inner, item) + margin);
+  const pass = lateralPass && axialPass;
+  const verdict = pass
+    ? (isDomeShell ? '径向包住内件，内件落在罩体轴向范围内；另一侧请配合 docking 检查对扣成笼' : '外件在三个方向都包住内件，且轴向盖过两端')
+    : '外件没有完整包住内件——若这是防护罩/壳体，说明还没把被包件罩起来';
+  return `包覆关系 外=${outerRef.name} 内=${innerRef.name}（容差 ${fixed(margin)} m）：\n  ${rows.join('\n  ')}\n判断：${verdict}。这是包围盒判断，不代表曲面贴合。`;
 }
 
 /**
@@ -240,20 +258,39 @@ function describeAlignment(session: SolidSession, request: Extract<AiMeasureRequ
   const margin = Number.isFinite(marginRaw) ? Math.min(1, Math.max(0, marginRaw)) : 0.005;
   const axes = ['x', 'y', 'z'] as const;
   const center = (box: Box3, axis: 'x' | 'y' | 'z') => (axisMin(box, axis) + axisMax(box, axis)) / 2;
+  const rimNotes: string[] = [];
   const rows = axes.map((item) => {
     const delta = center(compare, item) - center(base, item);
     const cmpMin = axisMin(compare, item); const cmpMax = axisMax(compare, item);
-    const outLow = axisMin(base, item) - cmpMin;   // compare 比 base 多伸出的低端
-    const outHigh = cmpMax - axisMax(base, item);  // compare 比 base 多伸出的高端
-    const aligned = Math.abs(delta) <= margin;
-    return `${item}: 中心偏移 ${fixed(delta)} m ${aligned ? '对齐' : '偏心'}；compare [${fixed(cmpMin)}, ${fixed(cmpMax)}] / base [${fixed(axisMin(base, item))}, ${fixed(axisMax(base, item))}]，低端伸出 ${fixed(Math.max(0, outLow))} m，高端伸出 ${fixed(Math.max(0, outHigh))} m`;
+    const baseMin = axisMin(base, item); const baseMax = axisMax(base, item);
+    const outLow = baseMin - cmpMin;   // compare 比 base 多伸出的低端
+    const outHigh = cmpMax - baseMax;  // compare 比 base 多伸出的高端
+    // 薄外圈贴在弧形罩的口沿是正常结构：中心天然差半个罩深，不该判成偏心。
+    // 只在这条轴上 base 明显更薄、且紧贴 compare 的一端时才放行；横向偏心照旧能抓。
+    const cmpSpan = cmpMax - cmpMin;
+    const baseSpan = baseMax - baseMin;
+    const touchesEnd = Math.min(Math.abs(baseMin - cmpMin), Math.abs(baseMax - cmpMax)) <= Math.max(margin * 4, 0.01);
+    const rimAtMouth = cmpSpan > baseSpan * 3 && touchesEnd;
+    if (rimAtMouth && Math.abs(delta) > margin) rimNotes.push(item);
+    const aligned = Math.abs(delta) <= margin || rimAtMouth;
+    const note = aligned && rimAtMouth && Math.abs(delta) > margin
+      ? '口沿贴合（薄外圈在罩体端部，中心差半个罩深属正常）' : (aligned ? '对齐' : '偏心');
+    return `${item}: 中心偏移 ${fixed(delta)} m ${note}；compare [${fixed(cmpMin)}, ${fixed(cmpMax)}] / base [${fixed(baseMin)}, ${fixed(baseMax)}]，低端伸出 ${fixed(Math.max(0, outLow))} m，高端伸出 ${fixed(Math.max(0, outHigh))} m`;
   });
-  const eccentric = axes.filter((item) => Math.abs(center(compare, item) - center(base, item)) > margin);
+  const eccentric = axes.filter((item) => {
+    if (Math.abs(center(compare, item) - center(base, item)) <= margin) return false;
+    const cmpSpan = axisMax(compare, item) - axisMin(compare, item);
+    const baseSpan = axisMax(base, item) - axisMin(base, item);
+    return !(cmpSpan > baseSpan * 3 && Math.min(
+      Math.abs(axisMin(base, item) - axisMin(compare, item)),
+      Math.abs(axisMax(base, item) - axisMax(compare, item)),
+    ) <= Math.max(margin * 4, 0.01));
+  });
   const axis = request.axis;
   const axial = axis ? axes.find((item) => item === axis) : undefined;
   const verdict = eccentric.length
     ? `compare 相对 base 在 ${eccentric.join('、')} 方向偏心（超过容差 ${fixed(margin)} m）——若 compare 是环形阵列护条、base 是罩体，说明阵列中心没落在罩体轴线上，应把 pattern.center 或 translate 改到 base 的中心。`
-    : '三者中心对齐' + (axial ? `；轴向 ${axial} 的伸出量见上，护条末端不该明显超过罩体边缘` : '');
+    : `三者中心对齐${rimNotes.length ? `（${rimNotes.join('、')} 方向为薄外圈贴罩口口沿的正常偏置）` : ''}` + (axial ? `；轴向 ${axial} 的伸出量见上，护条末端不该明显超过罩体边缘` : '');
   return `对齐诊断 base=${baseRef.name} compare=${compareRef.name}（中心容差 ${fixed(margin)} m）：\n  ${rows.join('\n  ')}\n判断：${verdict} 这是包围盒判断，不代表曲面贴合。`;
 }
 
@@ -307,18 +344,62 @@ function describeSolidCover(session: SolidSession, request: Extract<AiMeasureReq
   return `实心面遮挡 ${ref.name} 沿 ${axis} 轴投影（${grid}×${grid} 网格射线）：命中 ${hits}/${total}，填充率 ${(fill * 100).toFixed(0)}%。\n判断：${verdict} 这是射线采样估算，不代表拓扑精确的遮挡率。`;
 }
 
-/** 轴向轮廓：半径沿轴是否单调收口，用来区分「弧形罩」和「平面圆盘」 */
+/** 轴向轮廓：按真实顶点沿轴分带采样，半径是否从外缘向内递减，区分「弧形罩」和「平面圆盘」 */
 function describeAxialProfile(session: SolidSession, request: Extract<AiMeasureRequest, { type: 'axialProfile' }>): string {
   const ref = resolveParts(session, request.feature);
   const axis = request.axis;
   const lateral = (['x', 'y', 'z'] as const).filter((item) => item !== axis);
-  const samples = ref.parts.map((part) => {
-    const box = boundsOf([part.geometry]);
-    const center = (axisMin(box, axis) + axisMax(box, axis)) / 2;
-    const half = (item: 'x' | 'y' | 'z') => (axisMax(box, item) - axisMin(box, item)) / 2;
-    return { axis: center, radius: Math.max(half(lateral[0]!), half(lateral[1]!)) };
-  }).filter((sample) => Number.isFinite(sample.axis) && Number.isFinite(sample.radius));
-  if (!samples.length) throw new Resolution('没有可测量的轮廓');
+  const box = boundsOf(ref.parts.map((part) => part.geometry));
+  const lo = axisMin(box, axis);
+  const hi = axisMax(box, axis);
+  const lateralCenter = [
+    (axisMin(box, lateral[0]!) + axisMax(box, lateral[0]!)) / 2,
+    (axisMin(box, lateral[1]!) + axisMax(box, lateral[1]!)) / 2,
+  ];
+  const span = hi - lo;
+  if (!Number.isFinite(span) || span <= 1e-6) throw new Resolution('没有可测量的轴向跨度');
+
+  // 单个 grille 是一整个图元：旧算法按「每个零件一个包围盒」永远只得到一个截面，
+  // 于是弧形罩被误报成「截面不足」，AI 会误以为要无限加深。这里直接按顶点分带。
+  const BANDS = 7;
+  const bands = Array.from({ length: BANDS }, () => ({ axis: 0, radius: 0, count: 0 }));
+  for (let index = 0; index < BANDS; index += 1) {
+    bands[index]!.axis = lo + (span * (index + 0.5)) / BANDS;
+  }
+  // 薄片零件（比如分体罩环）各自算一个截面；连续曲面（grille 的一整张网）才按顶点分带。
+  const singleSlice = new Map<number, { axis: number; radius: number; count: number }>();
+  for (const part of ref.parts) {
+    const position = part.geometry.getAttribute('position');
+    if (!position) continue;
+    part.geometry.computeBoundingBox();
+    const partBox = part.geometry.boundingBox;
+    const partSpan = partBox ? axisMax(partBox, axis) - axisMin(partBox, axis) : span;
+    const continuous = partSpan > span * 0.2;
+    for (let index = 0; index < position.count; index += 1) {
+      const value = axis === 'x' ? position.getX(index) : axis === 'y' ? position.getY(index) : position.getZ(index);
+      if (!Number.isFinite(value)) continue;
+      const a = axis === 'x' ? position.getY(index) : axis === 'y' ? position.getX(index) : position.getX(index);
+      const b = axis === 'x' ? position.getZ(index) : axis === 'y' ? position.getZ(index) : position.getY(index);
+      const radius = Math.hypot(a - lateralCenter[0]!, b - lateralCenter[1]!);
+      if (continuous) {
+        const slot = Math.min(BANDS - 1, Math.max(0, Math.floor(((value - lo) / span) * BANDS)));
+        if (radius > bands[slot]!.radius) bands[slot]!.radius = radius;
+        bands[slot]!.count += 1;
+      } else {
+        const key = part.id;
+        const slice = singleSlice.get(key) ?? { axis: 0, radius: 0, count: 0 };
+        slice.axis += value;
+        if (radius > slice.radius) slice.radius = radius;
+        slice.count += 1;
+        singleSlice.set(key, slice);
+      }
+    }
+  }
+  for (const slice of singleSlice.values()) {
+    slice.axis /= slice.count;
+  }
+  const samples = [...bands, ...singleSlice.values()].filter((band) => band.count > 0 && band.radius > 0);
+  if (samples.length < 2) throw new Resolution('没有可测量的轮廓顶点');
   const anchor = samples.reduce((max, item) => (item.radius > max.radius ? item : max));
   const ordered = [...samples].sort((a, b) => Math.abs(a.axis - anchor.axis) - Math.abs(b.axis - anchor.axis));
   const rows = ordered.map((sample) => `${axis}=${fixed(sample.axis)} 半径≈${fixed(sample.radius)} m（离外缘 ${fixed(Math.abs(sample.axis - anchor.axis))} m）`);
@@ -334,7 +415,7 @@ function describeAxialProfile(session: SolidSession, request: Extract<AiMeasureR
     : (Math.abs(last - first) < first * 0.1
       ? '几乎不收口：各截面半径相近，更像平面圆盘而不是弧形罩'
       : '轮廓有变化但不单调，未形成清晰的弧形收口');
-  return `轴向轮廓 ${ref.name} 沿 ${axis} 轴（${ordered.length} 个截面）：\n  ${rows.join('\n  ')}\n判断：${verdict}。这是按包围盒半跨度估算的半径，不代替真实曲面曲率。`;
+  return `轴向轮廓 ${ref.name} 沿 ${axis} 轴（${ordered.length} 个截面）：\n  ${rows.join('\n  ')}\n判断：${verdict}。这是按真实网格顶点分带、再取每带最大半径估算的，不代替拓扑精确的曲面曲率。`;
 }
 
 const MATERIAL = new MeshBasicMaterial({ side: DoubleSide });
@@ -433,14 +514,25 @@ function minDistance(points: Float32Array, soup: { tris: Float32Array; bounds: F
   return best;
 }
 
-/** 沿 +Z 数穿过的三角形个数，奇数说明点在封闭体内；点轻微抖动，避免正好落在边上重复计数 */
-function insideCount(points: Float32Array, soup: { tris: Float32Array; bounds: Float32Array }): number {
+/**
+ * 沿 +Z 数穿过的三角形个数，奇数说明点在封闭体内；点轻微抖动，避免正好落在边上重复计数。
+ * 另外区分「深嵌」：点真的钻进对方体内超过 EMBED_DEPTH 才算数。
+ * 只数 inside 会把「轴套端面顶在电机端面上」这种正常接触误报成 144/288 深度穿插——
+ * 端面共面时抖动偏移会让点刚好落到对方体内，但深入深度其实接近 0。
+ */
+const EMBED_DEPTH = 0.002;
+function insideCount(points: Float32Array, soup: { tris: Float32Array; bounds: Float32Array }): { inside: number; deep: number } {
   const { tris, bounds } = soup;
   let inside = 0;
+  let deep = 0;
+  const triangle = new Triangle();
+  const probe = new Vector3();
+  const closest = new Vector3();
   for (let i = 0; i < points.length; i += 3) {
-    const px = points[i]! + 1.3e-7;
-    const py = points[i + 1]! + 0.7e-7;
-    const pz = points[i + 2]!;
+    const rawX = points[i]!; const rawY = points[i + 1]!; const rawZ = points[i + 2]!;
+    const px = rawX + 1.3e-7;
+    const py = rawY + 0.7e-7;
+    const pz = rawZ;
     let crossings = 0;
     for (let t = 0; t < tris.length / 9; t += 1) {
       const b = t * 6;
@@ -457,9 +549,27 @@ function insideCount(points: Float32Array, soup: { tris: Float32Array; bounds: F
       if (l1 < 0 || l2 < 0 || l3 < 0) continue;
       if (l1 * z1 + l2 * z2 + l3 * z3 > pz) crossings += 1;
     }
-    if (crossings % 2 === 1) inside += 1;
+    if (crossings % 2 !== 1) continue;
+    inside += 1;
+    // 点到对方表面最近距离 = 钻进去的深度。端面贴合时接近 0，真嵌入时远超阈值。
+    probe.set(rawX, rawY, rawZ);
+    let nearest = Infinity;
+    for (let t = 0; t < tris.length / 9; t += 1) {
+      const b = t * 6;
+      if (probe.x < bounds[b]! - nearest || probe.x > bounds[b + 3]! + nearest
+        || probe.y < bounds[b + 1]! - nearest || probe.y > bounds[b + 4]! + nearest
+        || probe.z < bounds[b + 2]! - nearest || probe.z > bounds[b + 5]! + nearest) continue;
+      const o = t * 9;
+      triangle.a.set(tris[o]!, tris[o + 1]!, tris[o + 2]!);
+      triangle.b.set(tris[o + 3]!, tris[o + 4]!, tris[o + 5]!);
+      triangle.c.set(tris[o + 6]!, tris[o + 7]!, tris[o + 8]!);
+      triangle.closestPointToPoint(probe, closest);
+      const distance = closest.distanceTo(probe);
+      if (distance < nearest) nearest = distance;
+    }
+    if (nearest > EMBED_DEPTH) deep += 1;
   }
-  return inside;
+  return { inside, deep };
 }
 
 function describeGap(nameA: string, nameB: string, a: BufferGeometry[], b: BufferGeometry[]): string {
@@ -470,12 +580,99 @@ function describeGap(nameA: string, nameB: string, a: BufferGeometry[], b: Buffe
   const distance = Math.min(minDistance(pointsA, soupB), minDistance(pointsB, soupA));
   const insideA = insideCount(pointsA, soupB);
   const insideB = insideCount(pointsB, soupA);
-  const ratioA = insideA / Math.max(1, pointsA.length / 3);
-  const ratioB = insideB / Math.max(1, pointsB.length / 3);
-  const counts = `${nameA}的采样点有 ${insideA}/${pointsA.length / 3} 在${nameB}内部，${nameB}的采样点有 ${insideB}/${pointsB.length / 3} 在${nameA}内部`;
+  const ratioA = insideA.deep / Math.max(1, pointsA.length / 3);
+  const ratioB = insideB.deep / Math.max(1, pointsB.length / 3);
+  const counts = `${nameA}的采样点有 ${insideA.deep}/${pointsA.length / 3} 深入${nameB}超过 ${EMBED_DEPTH} m（落在内部总计 ${insideA.inside}），${nameB}的采样点有 ${insideB.deep}/${pointsB.length / 3} 深入${nameA}超过 ${EMBED_DEPTH} m（落在内部总计 ${insideB.inside}）`;
   if (ratioA >= INSIDE_RATIO || ratioB >= INSIDE_RATIO) return `判断：穿插或嵌入（估计）。表面最近距离约 ${fixed(distance)}；${counts}`;
-  if (distance <= TOUCH_DISTANCE) return `判断：接触或几乎接触。表面最近距离约 ${fixed(distance)}；${counts}`;
+  if (insideA.inside || insideB.inside || distance <= TOUCH_DISTANCE) return `判断：接触或几乎接触（端面贴合不算穿插）。表面最近距离约 ${fixed(distance)}；${counts}`;
   return `判断：有间隙。表面最近距离约 ${fixed(distance)}；${counts}`;
+}
+
+/**
+ * 对扣诊断：判断两个 grille 网罩是否真的"对扣成笼"，而不是两片同向平行的碟子。
+ *
+ * 判定全部来自特征参数（translate / rotate / depth），不做几何采样猜测：
+ * - 顶点方向 = 局部 +Z 按 rotate(X→Y→Z) 旋转后 × depth 符号；
+ * - 外圈中心 = translate（grille 外圈在局部 z=0、圆心在原点）；
+ * - 合格条件：轴线共线且顶点背向、外圈中心重合（两罩接成同一圆环）。
+ *
+ * 单个罩的 solidCover / enclosure 都合格也发现不了"两罩同向"——必须专门量这一层关系。
+ */
+function describeDocking(session: SolidSession, elementName: string, request: Extract<AiMeasureRequest, { type: 'docking' }>): string {
+  const grilles = session.features
+    .map((feature, index) => ({ feature, index }))
+    .filter(({ feature }) => feature.shape?.shape === 'grille');
+  const pickIndex = (ref: string | number | undefined, role: string): number => {
+    if (ref !== undefined) {
+      const { feature, index } = resolveFeature(session.features, ref);
+      if (feature.shape?.shape !== 'grille') throw new Resolution(`${role}（特征 ${index + 1}）不是 grille 网罩，无法判断对扣`);
+      return index;
+    }
+    if (grilles.length !== 2) throw new Resolution(
+      `需要指定 base / compare 两个网罩：当前构件有 ${grilles.length} 个 grille` +
+      (grilles.length ? `（${grilles.map((g) => `${g.index + 1}.${g.feature.label ?? 'grille'}`).join('、')}）` : ''),
+    );
+    return -1; // 自动配对：由调用方填入另一个 grille 的 index
+  };
+  let idxA = pickIndex(request.base, 'base');
+  let idxB = pickIndex(request.compare, 'compare');
+  if (idxA < 0 && idxB < 0) {
+    idxA = grilles[0]!.index;
+    idxB = grilles[1]!.index;
+  } else if (idxA < 0) {
+    idxA = grilles.find((g) => g.index !== idxB)?.index ?? idxB;
+  } else if (idxB < 0) {
+    idxB = grilles.find((g) => g.index !== idxA)?.index ?? idxA;
+  }
+  if (idxA === idxB) throw new Resolution('base 与 compare 指向同一个网罩');
+  const a = { feature: session.features[idxA]!, index: idxA };
+  const b = { feature: session.features[idxB]!, index: idxB };
+
+  const axisX = new Vector3(1, 0, 0);
+  const axisY = new Vector3(0, 1, 0);
+  const axisZ = new Vector3(0, 0, 1);
+  const apexDir = (feature: (typeof a)['feature']): Vector3 => {
+    const shape = feature.shape as Extract<typeof feature.shape, { shape: 'grille' }>;
+    const rot = Array.isArray(feature.rotate) ? feature.rotate : [0, 0, 0];
+    const [rx, ry, rz] = (rot as number[]).map((value) => ((Number(value) || 0) * Math.PI) / 180);
+    const dir = new Vector3(0, 0, 1)
+      .applyAxisAngle(axisX, rx)
+      .applyAxisAngle(axisY, ry)
+      .applyAxisAngle(axisZ, rz);
+    if ((Number(shape.depth) || 0) < 0) dir.negate();
+    return dir.normalize();
+  };
+  const centerOf = (feature: (typeof a)['feature']): Vector3 => {
+    const t = Array.isArray(feature.translate) ? feature.translate : [0, 0, 0];
+    return new Vector3(Number(t[0]) || 0, Number(t[1]) || 0, Number(t[2]) || 0);
+  };
+
+  const dirA = apexDir(a.feature);
+  const dirB = apexDir(b.feature);
+  const dot = dirA.dot(dirB);
+  const centerA = centerOf(a.feature);
+  const centerB = centerOf(b.feature);
+  const gap = centerA.distanceTo(centerB);
+  const radius = Math.max(
+    Number((a.feature.shape as { radius?: number }).radius) || 0,
+    Number((b.feature.shape as { radius?: number }).radius) || 0,
+  );
+  const tol = request.tolerance ?? Math.max(0.02, radius * 0.15);
+  const nameA = `${a.index + 1}.${a.feature.label ?? '网罩A'}`;
+  const nameB = `${b.index + 1}.${b.feature.label ?? '网罩B'}`;
+  const head = `对扣诊断 构件「${elementName}」 ${nameA} 与 ${nameB}：`;
+  const nums = `顶点方向点积 ${fixed(dot)}（−1 背向、+1 同向）；外圈中心距 ${fixed(gap)} m（阈值 ${fixed(tol)}）`;
+
+  if (Math.abs(dot) < 0.9) {
+    return `${head}${nums}。判断：两罩不同轴（顶点方向不共线），不是规范的对扣罩。对齐两罩的 rotate 使轴线一致。`;
+  }
+  if (dot > 0) {
+    return `${head}${nums}。判断：✗ 未对扣——两罩顶点朝同一方向，是两片平行碟子叠在一起，不是把叶片夹在中间的笼子。修法：两罩用完全相同的 rotate 和 translate，只把其中一个的 depth 取相反符号（如 +0.065 / −0.065）。当前若 rotate 已一正一负，把其中一个翻回来，别让 rotate 和 depth 同时翻（两个反向会抵消成同向）。`;
+  }
+  if (gap > tol) {
+    return `${head}${nums}。判断：✗ 顶点已背向，但外圈中心错开 ${fixed(gap)} m，两个圆环没接在一起。修法：两罩的 translate 写成完全相同的值（外圈落在同一圆环），只靠 depth 正负区分前后。`;
+  }
+  return `${head}${nums}。判断：✓ 已对扣成笼——轴线共线、顶点背向、外圈贴合；再配合 solidCover 确认单罩填充率 ≤40% 即为合格网罩。`;
 }
 
 function runOne(document: ProjectDocument, request: AiMeasureRequest, sessions: Map<string, SolidSession>): string {
@@ -507,6 +704,9 @@ function runOne(document: ProjectDocument, request: AiMeasureRequest, sessions: 
   }
   if (request.type === 'solidCover') {
     return describeSolidCover(session, request);
+  }
+  if (request.type === 'docking') {
+    return describeDocking(session, element.name, request);
   }
   if (request.type === 'surface') {
     const { geoms, name, note } = geometriesOf(session, request.feature);

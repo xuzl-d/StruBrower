@@ -11,6 +11,7 @@
  * - axialProfile { feature, axis, bins? }              轴向轮廓：半径沿轴是否收口
  * - alignment { base, compare, axis?, margin? }        对齐诊断：中心偏移与伸出量（抓护条戳出罩体/阵列偏心）
  * - solidCover { feature, axis, grid? }                实心面遮挡：投影面网格射线填充率（抓防护网被做成实心锅盖）
+ * - docking { base?, compare?, tolerance? }             对扣诊断：两罩顶点是否背向、外圈是否贴合共轴（抓两片平行碟子）
  */
 
 export const MAX_MEASURE_REQUESTS = 6;
@@ -86,6 +87,17 @@ export function normalizeMeasure(raw) {
       const gridRaw = Math.round(Number(item.grid ?? 15));
       const grid = Number.isFinite(gridRaw) ? Math.min(31, Math.max(9, gridRaw)) : 15;
       out.push({ type: 'solidCover', ...base, feature, axis, grid });
+    } else if (item.type === 'docking') {
+      const baseRef = ref(item.base);
+      const compare = ref(item.compare);
+      const toleranceRaw = coordinate(item.tolerance);
+      const tolerance = toleranceRaw !== null && toleranceRaw > 0 ? Math.min(2, toleranceRaw) : undefined;
+      out.push({
+        type: 'docking', ...base,
+        ...(baseRef === undefined ? {} : { base: baseRef }),
+        ...(compare === undefined ? {} : { compare }),
+        ...(tolerance === undefined ? {} : { tolerance }),
+      });
     }
   }
   return out;

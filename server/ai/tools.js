@@ -80,13 +80,13 @@ const REGISTRY = [
     title: '测量几何',
     side: CLIENT_SIDE,
     dependOnWrite: true,
-    description: '对当前特征树做几何求值并把结果文字发回给你。前端会先把同一轮的 apply_bim_ops 落地再测。最多 6 条。改完先用 {type:"anomalies"} 查离群零件；核对「罩子包住叶片」这类关系用 {type:"enclosure",outer:"前罩",inner:"叶片",axis:"y"}；核对「带弧度/收口」用 {type:"axialProfile",feature:"前罩",axis:"y"}；核对「护条/筋条是否戳出罩体、阵列中心是否偏心」用 {type:"alignment",base:"前罩外圈",compare:"前罩弯曲护条",axis:"y"}；核对「防护网/罩子是不是实心的、挡不挡视线」用 {type:"solidCover",feature:"前罩",axis:"y"}——填充率≥60% 说明被做成了实心锅盖，必须改成镂空网架。改完的防护网务必复核 solidCover 与 alignment 两项。',
+    description: '对当前特征树做几何求值并把结果文字发回给你。前端会先把同一轮的 apply_bim_ops 落地再测。最多 6 条。改完先用 {type:"anomalies"} 查离群零件（注意：它抓不到零件"挤在一起"）；核对「电机/轮毂/叶片等相邻零件是否穿插重合」必须用 {type:"gap",a:"电机后壳",b:"扇叶"}，报"穿插或嵌入"就是叠在一起，要沿轴向错开 translate；核对「罩子包住叶片」这类关系用 {type:"enclosure",outer:"前罩",inner:"叶片",axis:"y"}；核对「带弧度/收口」用 {type:"axialProfile",feature:"前罩",axis:"y"}；核对「护条/筋条是否戳出罩体、阵列中心是否偏心」用 {type:"alignment",base:"前罩外圈",compare:"前罩弯曲护条",axis:"y"}；核对「防护网/罩子是不是实心的、挡不挡视线」用 {type:"solidCover",feature:"前罩",axis:"y"}——填充率≥60% 说明被做成了实心锅盖，必须改成镂空网架。核对「前后两个罩是否对扣成笼、而不是两片同向平行的碟子」用 {type:"docking"}（自动找两个 grille）或 {type:"docking",base:"后罩",compare:"前罩"}——它会报顶点是否背向、外圈是否贴合；两罩 rotate 必须完全相同、只把 depth 一正一负。改完的防护网务必复核 docking、solidCover 与 alignment 三项。',
     schema: {
       type: 'object',
       properties: {
         requests: {
           type: 'array',
-          description: '测量请求：{type:"anomalies"} 离群体检 / {type:"enclosure",outer,inner,axis?,margin?} 包覆关系 / {type:"axialProfile",feature,axis} 轴向收口 / {type:"alignment",base,compare,axis?,margin?} 中心偏移与伸出量 / {type:"solidCover",feature,axis,grid?} 实心面填充率（抓防护网被做成锅盖） / {type:"surface",feature?,axis,at} 表面交点 / {type:"bounds",feature?} 包围盒 / {type:"gap",a,b} 最近距离。坐标是造型构件局部坐标（米）。',
+          description: '测量请求：{type:"anomalies"} 离群体检 / {type:"enclosure",outer,inner,axis?,margin?} 包覆关系 / {type:"axialProfile",feature,axis} 轴向收口 / {type:"alignment",base,compare,axis?,margin?} 中心偏移与伸出量 / {type:"solidCover",feature,axis,grid?} 实心面填充率（抓防护网被做成锅盖） / {type:"docking",base?,compare?,tolerance?} 两罩对扣诊断（抓两片同向平行碟子） / {type:"surface",feature?,axis,at} 表面交点 / {type:"bounds",feature?} 包围盒 / {type:"gap",a,b} 最近距离。坐标是造型构件局部坐标（米）。',
           items: { type: 'object', additionalProperties: true },
         },
       },

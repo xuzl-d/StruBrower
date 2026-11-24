@@ -429,6 +429,8 @@ export interface AiStoredMessage {
   inspect?: AiInspectView[];
   /** 自检闭环里前端代发的巡检回执：不在聊天区显示（但仍在上下文里） */
   internal?: boolean;
+  /** 自检闭环形成的验收清单：继续修改时接着用，别让硬标准清零 */
+  criteria?: string[];
 }
 
 export interface AiConversation {
@@ -498,7 +500,9 @@ export type AiMeasureRequest =
   /** 对齐诊断：compare 相对 base 在各方向的中心偏移与伸出量，用来抓「护条戳出罩体 / 阵列偏心」 */
   | { type: 'alignment'; target?: string; base: string | number; compare: string | number; axis?: 'x' | 'y' | 'z'; margin?: number }
   /** 实心面遮挡：沿 axis 打网格射线，算该特征在其投影面的填充率，用来抓「防护网被做成实心锅盖/锥碗」 */
-  | { type: 'solidCover'; target?: string; feature: string | number; axis: 'x' | 'y' | 'z'; grid?: number };
+  | { type: 'solidCover'; target?: string; feature: string | number; axis: 'x' | 'y' | 'z'; grid?: number }
+  /** 对扣诊断：两个 grille 网罩的顶点是否背向、外圈是否贴合共轴，用来抓「两片同向平行碟子（没对扣成笼）」；不填 base/compare 时自动找两个 grille */
+  | { type: 'docking'; target?: string; base?: string | number; compare?: string | number; tolerance?: number };
 
 /** 独立验收结果：与生成模型分开的一次调用，只有全过才允许 agent 收工 */
 export interface AiVerifyResult {

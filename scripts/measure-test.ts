@@ -175,5 +175,45 @@ const embedded = box('f3', '嵌入块', [0.2, 0.2, 0.2], [0, 0, 1.07]);
   check('solidCover 特征找不到给出列表', text.includes('找不到特征') && text.includes('底座'), text);
 }
 
+// ── 对扣诊断 docking：抓「两片同向平行碟子」 ─────────────────────
+const grille = (id: string, label: string, depth: number, translate: [number, number, number], rotate: [number, number, number]) => ({
+  id, label, mode: 'add',
+  shape: { shape: 'grille', radius: 0.285, depth, rings: 5, spokes: 24 },
+  translate, rotate,
+});
+{
+  // 本次踩坑：rotate 一正一负 + depth 一正一负 → 两顶点都朝 +Y，同向平行
+  const bug = docWith([
+    grille('d1', '后罩', -0.065, [0, -0.03, 1.4], [90, 0, 0]),
+    grille('d2', '前罩', 0.065, [0, 0.03, 1.4], [-90, 0, 0]),
+  ]);
+  const text = runMeasure(bug, [{ type: 'docking' }]);
+  check('同向平行两罩被判为未对扣', text.includes('未对扣') && text.includes('平行碟子'), text);
+  check('同向平行给出修正建议（rotate 相同、depth 取反）', text.includes('rotate') && text.includes('depth'), text);
+}
+{
+  // 正确：rotate 相同、translate 相同、depth 一正一负 → 顶点背向、外圈贴合
+  const good = docWith([
+    grille('d1', '后罩', -0.065, [0, 0, 1.4], [90, 0, 0]),
+    grille('d2', '前罩', 0.065, [0, 0, 1.4], [90, 0, 0]),
+  ]);
+  const text = runMeasure(good, [{ type: 'docking' }]);
+  check('对扣成笼的两罩判为通过', text.includes('已对扣成笼'), text);
+}
+{
+  // 顶点背向但外圈错开（translate 差 0.06 > 0.043 阈值）→ 判错开
+  const offset = docWith([
+    grille('d1', '后罩', -0.065, [0, -0.03, 1.4], [90, 0, 0]),
+    grille('d2', '前罩', 0.065, [0, 0.03, 1.4], [90, 0, 0]),
+  ]);
+  const text = runMeasure(offset, [{ type: 'docking' }]);
+  check('外圈错开判为未贴合', text.includes('外圈中心错开'), text);
+}
+{
+  const single = docWith([grille('d1', '单罩', 0.065, [0, 0, 1.4], [90, 0, 0])]);
+  const text = runMeasure(single, [{ type: 'docking' }]);
+  check('只有一个 grille 时要求指定 base/compare', text.includes('指定 base / compare'), text);
+}
+
 console.log(failed === 0 ? '\nmeasure 测试全部通过' : `\nmeasure 测试失败：${failed} 项`);
 process.exit(failed === 0 ? 0 : 1);

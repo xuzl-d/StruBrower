@@ -3,7 +3,7 @@
  * 以及什么时候必须停下来（用户中止 / 步数上限 / 打转 / 没动作）。
  * 纯逻辑，不需要浏览器也没有 WebGL：模型、应用、截图全是假的。
  */
-import { clipGoal, MAX_AGENT_STEPS, runAgentLoop, stepPrompt, viewSignature } from '../src/ai/agentLoop';
+import { clipGoal, MAX_AGENT_STEPS, MAX_TALK_ONLY, runAgentLoop, stepPrompt, viewSignature } from '../src/ai/agentLoop';
 import type { AgentDecision, AgentRound, AgentShot } from '../src/ai/agentLoop';
 
 let failed = 0;
@@ -618,6 +618,40 @@ check('默认步数上限足够收敛', MAX_AGENT_STEPS >= 8, MAX_AGENT_STEPS);
   check('清单已含对齐项时不重复补', dup.criteria.join('|') === alreadyHas.join('|'), dup.criteria);
 }
 
+// ── 16c. 中途补话开新循环：沿用上一次的验收清单 ────────────────
+{
+  const inherited = ['护网共同包住扇叶', '电机与扇叶不重合'];
+  const { plan, calls } = scripted([
+    { reply: '接着修', ops: [{ op: 'editFeature' }] },
+    { reply: '两项都核对过了', done: true },
+  ]);
+  const run = await runAgentLoop(first, {
+    goal: '修复扇叶和电机重合',
+    originalGoal: '做一个落地式电风扇',
+    initialCriteria: inherited,
+    plan,
+    apply: async () => ({ note: '已应用' }),
+    inspect: async (views) => views.map((view) => shot(view.label)),
+    stopped: () => false,
+  });
+  check('新循环继承旧验收清单', run.reason === 'done' && run.criteria.join('|') === inherited.join('|'), run.criteria);
+  check('继承的清单进入自检回执', inherited.every((item) => (calls[1]?.text ?? '').includes(item)), calls[1]?.text?.slice(0, 500));
+
+  const replaced = ['新目标'];
+  const fresh = await runAgentLoop(first, {
+    goal: '重新做一个',
+    initialCriteria: inherited,
+    plan: scripted([
+      { reply: '重建', ops: [{ op: 'addSolid' }], criteria: replaced },
+      { reply: '核对完了', done: true },
+    ]).plan,
+    apply: async () => ({ note: '已应用' }),
+    inspect: async (views) => views.map((view) => shot(view.label)),
+    stopped: () => false,
+  });
+  check('模型重新列清单时以新清单为准', fresh.criteria.join('|') === replaced.join('|'), fresh.criteria);
+}
+
 // ── 17. 独立验收：驳回后继续改，反复驳回则明确停下 ──────────────
 {
   const criteria = ['护网是带弧度的罩子'];
@@ -658,6 +692,48 @@ check('默认步数上限足够收敛', MAX_AGENT_STEPS >= 8, MAX_AGENT_STEPS);
     stopped: () => false,
   });
   check('独立验收通过后才 done', run.reason === 'done' && verified === 1 && run.verifyFailures === 0, run);
+}
+
+// ── 只说不做：文字里说要量、却没工具调用，必须回灌逼出真调用 ──────────
+{
+  let step = 0;
+  let measured = 0;
+  const seen: AgentRound[] = [];
+  const run = await runAgentLoop(first, {
+    goal: first.text,
+    plan: async (round) => {
+      seen.push({ ...round, images: [...round.images], thumbs: [...round.thumbs] });
+      step += 1;
+      // 第 1 轮只说不做；第 2 轮被回灌后才真的调用 measure；第 3 轮收工
+      if (step === 1) return { reply: '现在先量一下包覆和护网对齐' };
+      if (step === 2) return { reply: '量完确认无误', measure: [{ type: 'anomalies' }] };
+      return { reply: '全部达标', done: true };
+    },
+    apply: async () => ({ note: '' }),
+    inspect: async (views) => views.map((view) => shot(view.label)),
+    measure: async () => { measured += 1; return '[几何测量结果] 已包住'; },
+    stopped: () => false,
+  });
+  check('只说不做不会直接 no-action', run.reason === 'done' && run.steps === 3, run);
+  check('回灌提示要求真正调用工具', Boolean(seen[1]?.text.includes('没有真正调用任何工具')), seen[1]?.text?.slice(0, 600));
+  check('真正调用了 measure 而非只写文字', measured === 1, measured);
+}
+
+{
+  let step = 0;
+  const run = await runAgentLoop(first, {
+    goal: first.text,
+    maxSteps: 3,
+    plan: async () => {
+      step += 1;
+      return { reply: '现在先量一下包覆' };
+    },
+    apply: async () => ({ note: '' }),
+    inspect: async (views) => views.map((view) => shot(view.label)),
+    measure: async () => 'x',
+    stopped: () => false,
+  });
+  check('连续只说不做最终按 no-action 停下', run.reason === 'no-action' && step <= MAX_TALK_ONLY + 1, { run, step });
 }
 
 console.log(failed === 0 ? '\n自检闭环测试全部通过' : `\n自检闭环测试失败：${failed} 项`);
