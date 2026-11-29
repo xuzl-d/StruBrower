@@ -20,3 +20,13 @@ downloads/
 # 诊断截图是过程产物，只保留说明与探针脚本
 diagnostics/*.png
 diagnostics/**/*.png
+
+# 根目录演示产物：docs/AI.md 的合并示例会在根目录产出 out.ops.json。
+# 前导 / 限定根目录——diagnostics/ 下被测试引用的 ops.json 仍要提交。
+/*.ops.json
+/*.png
+
+# 本地环境变量与凭据（示例文件保留）
+.env
+.env.*
+!.env.example
