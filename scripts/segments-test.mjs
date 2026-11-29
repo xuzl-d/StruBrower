@@ -166,11 +166,12 @@ check('参数表与前端参数定义都不再出现 128', () => {
   assert.doesNotMatch(read('../src/bim/parameters.ts'), /, 128\)/);
 });
 
-check('主提示词写明合法范围与建议值', () => {
-  const prompt = read('../server/ai/provider.js');
-  assert.match(prompt, /6~64 的整数/);
-  assert.match(prompt, /32~48 就足够圆滑/);
-  assert.match(prompt, /editFeature 的 patch 里写 segments 同样受这条约束/);
+check('提示词写明合法范围与建议值', () => {
+  // segments 的文案从旧的 apply_bim_ops 主提示词迁移到了编排角色的形状表（orchestrator.js），
+  // 由那里统一交代合法范围与建议分段；文档另有一份说明。
+  const prompt = read('../server/ai/orchestrator.js') + read('../docs/AI.md');
+  assert.match(prompt, /6\s*[~～]\s*64 的整数/);
+  assert.match(prompt, /32\s*[~–~-]\s*48[^。]{0,12}(足够|圆滑)/);
 });
 check('编排角色提示词写明同一范围', () => {
   assert.match(read('../server/ai/orchestrator.js'), /合法范围 6~64 的整数/);

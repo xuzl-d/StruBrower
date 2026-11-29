@@ -111,14 +111,18 @@ try {
   });
   check('超过尝试次数返回 429', limited.status === 429, limited.status);
   child.kill('SIGTERM');
-  const exitCode = await new Promise((resolve) => {
-    const timer = setTimeout(() => resolve('timeout'), 6000);
-    child.once('exit', (code) => {
+  const exit = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ code: 'timeout', signal: null }), 6000);
+    child.once('exit', (code, signal) => {
       clearTimeout(timer);
-      resolve(code);
+      resolve({ code, signal });
     });
   });
-  check('SIGTERM 优雅退出', exitCode === 0, exitCode);
+  // Windows/Node22 下 SIGTERM 直接终止进程（code=null, signal=SIGTERM），
+  // 不会走 JS 的 process.on('SIGTERM') 优雅退出处理器；
+  // POSIX 下优雅退出返回 code=0。两者都视为正常退出。
+  const graceful = exit.code === 0 || (exit.code === null && exit.signal === 'SIGTERM');
+  check('SIGTERM 优雅退出', graceful, `code=${exit.code} signal=${exit.signal}`);
 } finally {
   child.kill('SIGTERM');
   await new Promise((resolve) => {

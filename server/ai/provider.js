@@ -663,11 +663,15 @@ function timeoutMessage(config) {
   return `AI 请求超时（${seconds} 秒未返回）：模型思考时间过长或上游限流，可缩短需求描述、换更快的模型，或在 AI 设置里调大超时`;
 }
 
-async function requestCompletion(config, payload) {
+async function requestCompletion(config, payload, externalSignal = null) {
   const url = `${config.baseUrl}/chat/completions`;
   // 显式 stream:false：部分网关/模型默认按流式返回，会让 JSON.parse 直接失败
   const body = JSON.stringify({ ...payload, stream: false });
   let lastError = null;
+  // 超时与用户主动停止都要能中断在途请求：有外部 signal 时把两者合并
+  const requestSignal = externalSignal
+    ? AbortSignal.any([AbortSignal.timeout(config.timeoutMs), externalSignal])
+    : AbortSignal.timeout(config.timeoutMs);
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     if (attempt > 1) await delay(500 * (attempt - 1));
@@ -681,9 +685,11 @@ async function requestCompletion(config, payload) {
           Accept: 'application/json',
         },
         body,
-        signal: AbortSignal.timeout(config.timeoutMs),
+        signal: requestSignal,
       });
     } catch (error) {
+      // 用户主动停止：优先报停止语义，不要误报成超时
+      if (externalSignal?.aborted) throw new Error('已停止生成');
       // 超时不重试（再等一次只会让用户更久），其余网络错误（连接重置 / DNS 抖动）重试一次
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new Error(timeoutMessage(config));
       lastError = new Error(`AI 服务连接失败：${error?.cause?.code ?? error?.message ?? '未知网络错误'}（${url}）`);
@@ -1368,6 +1374,54 @@ function createMockProvider() {
         };
       }
 
+      // Python 工具演示：Mock 返回一段计算脚本，走 withPythonTool 的旧配方路径
+      // （扁平 python 字段），让「服务端执行 → 结果回灌」整条链路可离线验证。
+      if (/PYTHON_TOOL_TEST|python\s*脚本|用\s*python\s*算/i.test(text)) {
+        return {
+          reply: '（Mock 模式）先用 Python 把圆周点位算准，下一轮再按结果写 ops。',
+          ops: [],
+          python: [{ note: '圆周阵列点位', code: 'import math\n'
+            + 'pts = [[round(0.1 * math.cos(i * math.pi / 8), 4), round(0.1 * math.sin(i * math.pi / 8), 4)] for i in range(9)]\n'
+            + "emit({'result': {'points': pts, 'count': len(pts)}})" }],
+          mock: true,
+        };
+      }
+
+      // 贴图演示：Mock 也会写 `ai:<提示词>`，让服务端生图 → 内联 → 落库整条链路可离线验证。
+      // 这段在工具循环重构中曾被覆盖掉，导致 ai-texture 集成测试整条贴图链路跑不通。
+      if (!wantsDelete && /青花|贴图|纹理|瓷器|瓷瓶|花瓶|vase|texture/i.test(text)) {
+        return {
+          reply: '（Mock 模式）已生成一只带 AI 贴图的青花瓷瓶：一条母线 revolve 出薄壁撇口瓶，'
+            + '纹样交给服务端生成的柱面展开贴图，不再堆薄片几何。确认后点「应用到模型」。',
+          ops: [{
+            op: 'addSolid',
+            name: '贴图青花瓷瓶',
+            level,
+            features: [{
+              label: '薄壁瓶胎·青花釉',
+              shape: {
+                shape: 'revolve',
+                segments: 48,
+                profile: [
+                  [0, 0], [0.05, 0], [0.062, 0.018], [0.098, 0.075], [0.118, 0.135],
+                  [0.112, 0.205], [0.078, 0.27], [0.066, 0.298], [0.078, 0.32],
+                  [0.071, 0.32], [0.058, 0.296], [0.07, 0.268], [0.102, 0.203],
+                  [0.106, 0.135], [0.086, 0.075], [0.052, 0.018], [0.04, 0], [0, 0],
+                ],
+              },
+              material: {
+                name: '甜白釉·青花',
+                roughness: 0.16,
+                metalness: 0.02,
+                mapMode: 'cylindrical',
+                map: 'ai:青花缠枝莲纹，钴蓝浓淡分水，甜白釉底，口沿回纹与下腹仰莲瓣',
+              },
+            }],
+          }],
+          mock: true,
+        };
+      }
+
       // 造型类：四翼螺旋桨无人机。特征树与「设计库」模板同源，走同一条 addSolid 指令。
       // 带「加长/改成」这类微调词时不重建，交给下面的 editFeature 分支。
       if (!wantsDelete && !/(加长|加宽|缩短|变长|改成|改为|长到|宽到)/.test(text)
@@ -1592,7 +1646,9 @@ export function parseRoleJson(text) {
   return null;
 }
 
-export async function callRoleJson(config, { role, system, user, images = [], mock = null }) {
+export async function callRoleJson(config, { role, system, user, images = [], mock = null, signal = null }) {
+  // 编排层会把用户的停止信号传进来；调用前与请求中都要能中断
+  if (signal?.aborted) throw new Error('已停止生成');
   if (config.provider === 'mock') {
     if (typeof mock !== 'function') throw new Error(`mock 模式没有「${role}」角色的脚本`);
     return mock(role, { system, user });
@@ -1613,7 +1669,8 @@ export async function callRoleJson(config, { role, system, user, images = [], mo
     temperature: 0.2,
     ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}),
   };
-  const data = await requestCompletion(config, payload);
+  const data = await requestCompletion(config, payload, signal);
+  if (signal?.aborted) throw new Error('已停止生成');
   const message = data?.choices?.[0]?.message;
   const text = typeof message?.content === 'string' && message.content.trim()
     ? message.content

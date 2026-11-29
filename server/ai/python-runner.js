@@ -139,9 +139,11 @@ function spawnScript(code, { mode, timeoutMs, python }, { signal } = {}) {
         '--memory', '512m', '--user', '65534:65534',
         // bootstrap.py 已 COPY 进镜像，不再挂载宿主路径（避免 Windows Docker Desktop 文件共享限制）
         IMAGE,
-        'python', '-I', '-B', '/sandbox/bootstrap.py',
+        // -X utf8：stdin 的 JSON 里可能有中文（print/标签/贴图提示词），
+        // 不加时 Windows 下 Python 会用 locale 解码 UTF-8 字节，产生 surrogates 导致 json 解析失败。
+        'python', '-X', 'utf8', '-I', '-B', '/sandbox/bootstrap.py',
       ]
-      : ['-I', '-B', BOOTSTRAP];
+      : ['-X', 'utf8', '-I', '-B', BOOTSTRAP];
     const command = mode === 'container' ? 'docker' : python;
     const payload = JSON.stringify({ code, timeout: Math.ceil(timeoutMs / 1000), max_result_chars: MAX_PYTHON_TEXT });
 

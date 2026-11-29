@@ -344,7 +344,9 @@ const downgraded = await thinking.plan({ message: '加一根柱', context: { lev
 check('带 tools 被 400 后自动降级', downgraded.reply === '降级成功' && downgraded.ops[0]?.op === 'addColumn', downgraded);
 check('降级结果带 degraded 标记', downgraded.degraded === true, downgraded);
 const attempts = requested.slice(thinkingBase).map((item) => JSON.parse(item.body));
-check('第一次尝试带 tools', Array.isArray(attempts[0]?.tools) && attempts[0].tools.length === 1, attempts[0] && Object.keys(attempts[0]));
+// 工具循环注册后清单有多个工具（apply_bim_ops/inspect/measure/只读查询等），
+// 这里只验证 thinking 降级前第一次请求确实带上了建模工具。
+check('第一次尝试带 tools', Array.isArray(attempts[0]?.tools) && attempts[0].tools.some((tool) => tool.function?.name === 'apply_bim_ops'), attempts[0] && Object.keys(attempts[0]));
 check('降级请求不带 tools', !('tools' in (attempts[1] ?? {})), attempts[1] && Object.keys(attempts[1]));
 check('降级请求去掉 temperature', !('temperature' in (attempts[1] ?? {})), attempts[1] && Object.keys(attempts[1]));
 check('降级请求附加 JSON 指令', String(attempts[1]?.messages?.at(-1)?.content ?? '').includes('严格') || String(attempts[1]?.messages?.at(-1)?.content ?? '').includes('JSON'));
@@ -573,8 +575,10 @@ check('最多只修正一轮（共 2 次请求）', requested.length - warnBase 
 check('预校验能挡住越界倒圆', dryRun(repairDoc, [plateOp(0.2)])?.includes('min(width, depth)/2'), dryRun(repairDoc, [plateOp(0.2)]));
 
 console.log('视角巡检（AI 自己转视角看模型）');
-check('工具参数里有 inspect 字段',
-  JSON.parse(requested[0].body).tools?.[0]?.function?.parameters?.properties?.inspect?.type === 'array');
+// inspect 已从 apply_bim_ops 的内嵌字段升级为独立工具，参数是 views。
+const inspectTool = JSON.parse(requested[0].body).tools?.find((tool) => tool.function?.name === 'inspect');
+check('工具清单里有独立 inspect 工具（views 参数）',
+  inspectTool?.function?.parameters?.properties?.views?.type === 'array');
 const inspectProvider = createProvider({ provider: 'openai', baseUrl: `${baseUrl}/inspect`, model: 'm', apiKey: 'sk-test', timeoutMs: 5000, ready: true });
 const inspectPlan = await inspectProvider.plan({ message: '转一圈看看哪里不对', context: {} });
 check('解析出视角请求', inspectPlan.inspect?.length === 3, inspectPlan.inspect);
@@ -588,15 +592,24 @@ check('最多 4 个视角', normalizeInspect(['front', 'back', 'left', 'right', 
 check('负方位角换算到 0–360', normalizeInspect([{ azimuth: -30, elevation: 0 }])[0]?.azimuth === 330, normalizeInspect([{ azimuth: -30, elevation: 0 }]));
 check('缺角度的对象被丢弃', normalizeInspect([{ view: 'nope' }, {}, 42, null]).length === 0, normalizeInspect([{ view: 'nope' }, {}, 42, null]));
 
-console.log('只读特征树查询（describe）');
-check('工具参数里有 describe 字段',
-  JSON.parse(requested[0].body).tools?.[0]?.function?.parameters?.properties?.describe?.type === 'array');
+console.log('只读特征树查询（describe → inspect_tree 工具）');
+// describe 请求已从扁平字段迁移到独立只读工具 inspect_tree，
+// count 夹限 / 非法 type 过滤由 normalizeDescribe 承担（见 describe-test.ts）。
+const treeTool = JSON.parse(requested[0].body).tools?.find((tool) => tool.function?.name === 'inspect_tree');
+check('工具清单里有 inspect_tree 只读查询工具',
+  treeTool?.function?.name === 'inspect_tree');
 const describeProvider = createProvider({ provider: 'openai', baseUrl: `${baseUrl}/describe`, model: 'm', apiKey: 'sk-test', timeoutMs: 5000, ready: true });
 const describePlan = await describeProvider.plan({ message: '查一下特征树', context: {} });
-check('解析出 describe 请求并把 count 夹到上限',
-  describePlan.describe?.length === 3 && describePlan.describe[0].count === MAX_DESCRIBE_COUNT, describePlan.describe);
+const normalizedDescribe = normalizeDescribe([
+  { type: 'element', target: '样车', from: 2, count: 999 },
+  { type: 'feature', feature: 3 },
+  { type: 'search', query: '镜座' },
+  { type: 'unknown' },
+]);
+check('describe 请求 count 夹到上限',
+  normalizedDescribe[0]?.count === MAX_DESCRIBE_COUNT, normalizedDescribe[0]);
 check('describe 与 measure 可以同轮出现', describePlan.measure?.length === 1, describePlan.measure);
-check('非法 type 被丢弃', describePlan.describe?.every((item) => item.type !== 'unknown'));
+check('非法 type 被丢弃', normalizedDescribe.every((item) => item.type !== 'unknown'), normalizedDescribe);
 
 console.log('Python 计算脚本（run_python 工具）');
 const toolsInRequest = JSON.parse(requested[0].body).tools ?? [];

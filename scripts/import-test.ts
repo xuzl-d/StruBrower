@@ -478,8 +478,11 @@ async function main(): Promise<void> {
 
   // openCASCADE 与 glTF 用真实样例：下载的凉亭（38 节点 / 9364 面）
   console.log('\n▶ pavilion.glb（真实样例）');
-  try {
-    const { readFileSync } = await import('node:fs');
+  // 这是本地下载的参考大文件（不入库）。缺失时跳过，不应让整个测试套件因环境资源失败。
+  const { readFileSync, existsSync } = await import('node:fs');
+  if (!existsSync('downloads/pavilion-ref/pavilion.glb')) {
+    console.log('  ⊘ 跳过：缺少 downloads/pavilion-ref/pavilion.glb（可选真实样例，未随仓库提供）');
+  } else try {
     const buffer = readFileSync('downloads/pavilion-ref/pavilion.glb');
     const data = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
     const model = await parseModelBuffer('pavilion.glb', data);
