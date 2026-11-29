@@ -30,6 +30,7 @@ macOS 可在 Finder 双击 `start.command`（本地开发）或 `启动隧道.co
 | 部署与运维 | 局域网 / VPS+Docker / 隧道、环境变量、备份、安全清单、排障 | [docs/DEPLOY.md](https://github.com/xuzl-d/StruBrower/blob/main/docs/DEPLOY.md) |
 | 多实例扩容 | 为什么单实例不能横向扩、Postgres + Redis 目标架构 | [docs/MULTI_INSTANCE.md](https://github.com/xuzl-d/StruBrower/blob/main/docs/MULTI_INSTANCE.md) |
 | STEP 颜色问题 | 颜色丢失的定位报告、复现脚本与探针 | [diagnostics/FINDINGS.md](https://github.com/xuzl-d/StruBrower/blob/main/diagnostics/FINDINGS.md) |
+| C++ 开发者入门 | 只会 C++、没做过 Web：概念对照表、工具链、分阶段读代码路线 | [docs/CPP-ONBOARDING.md](https://github.com/xuzl-d/StruBrower/blob/main/docs/CPP-ONBOARDING.md) |
 
 ## 3. 文档索引
 
@@ -42,6 +43,8 @@ macOS 可在 Finder 双击 `start.command`（本地开发）或 `启动隧道.co
 | [CONSTRAINTS.md](https://github.com/xuzl-d/StruBrower/blob/main/docs/CONSTRAINTS.md) | 做尺寸依赖 / 设计规则通用层，或要把内核换掉 |
 | [DEPLOY.md](https://github.com/xuzl-d/StruBrower/blob/main/docs/DEPLOY.md) | 部署到局域网/公网、配 HTTPS、备份与升级 |
 | [MULTI_INSTANCE.md](https://github.com/xuzl-d/StruBrower/blob/main/docs/MULTI_INSTANCE.md) | 评估多人多机、数百并发的扩容路径 |
+| [CPP-ONBOARDING.md](https://github.com/xuzl-d/StruBrower/blob/main/docs/CPP-ONBOARDING.md) | 只会 C++：用 C++ 概念对照读懂架构，含分阶段学习路线 |
+| [FINDINGS.md](https://github.com/xuzl-d/StruBrower/blob/main/diagnostics/FINDINGS.md) | 想知道 STEP 面颜色为何丢、浏览器端与服务端转换器差异 |
 
 ## 4. 常用命令速查
 
