@@ -4,7 +4,7 @@
 > 说明：Revit 是二十年、数千人年的平台，**不做功能对等复刻**，而是复刻其核心工作流：
 > 标高/轴网 → 参数化构件 → 视图/图纸 → 明细表 → 格式互操作 → 协作。
 
-## 1. 现状（v0.9 · Revit 式通用编辑 + 图层/材质 + 参数关联 + 明细表/IFC4 + 服务端协作）
+## 1. 现状（v0.9 · Revit 式通用编辑 + 图层/材质 + 参数关联 + 明细表 / IFC4 双向交换 + 服务端协作）
 
 ```
 src/
@@ -35,6 +35,11 @@ src/
   ModelViewport    三维 & 平面视图、绘制工具、幽灵预览、临时尺寸、取点、选择
   App              编辑状态、命令栈（撤销/重做）、图层/材质/参数弹窗、自动保存、会话、冲突处理、文件交换
   collab/          协作差分（diff.ts，与服务端同一语义）与 WebSocket 客户端（client.ts：重连、在线状态、补丁）
+  import/          统一导入管线：catalog（格式表）、各格式解析器、scene（对象树摊平）
+    ifc/           IFC 导入：step（P21 语法）/ geometry（几何求值）/ document（语义）/ index（three 适配）
+                   / stream（超大文件流式索引 · 引用闭包 · 分片，仅 Node 侧，不进前端包）
+                   / github（误存为 .ifc 的 GitHub 网页识别与还原，纯字符串，CLI 调用）
+                   step / geometry / document / stream / github 是纯 TS，可被服务端 esbuild 直接复用
   step/convert.ts  服务端 STEP 网格解码（magic / header / positions / colors）
 server/
   index.js        HTTP 服务：REST 路由、鉴权、静态资源、SPA 回退
@@ -70,7 +75,7 @@ scripts/test.mjs  一键验证：接口 + 客户端数据层 + 协作 + 差分 +
 | 参数关联 | 项目全局参数 + 安全公式（无 eval）；类型尺寸与实例几何参数可 `fx` 绑定；依赖图拓扑序重算，改驱动参数 → 几何/明细表/IFC/协作全部跟随；GP 打开管理器，循环依赖报错并保持原值 |
 | 参数化体量 | 拉伸体/旋转体/长方体/圆柱/球/棱锥，属性面板改参数后几何实时重建 |
 | 界面 | 页面级全屏（Keyboard Lock 锁定 Esc）、项目浏览器/属性面板可收起为侧边竖条（状态记忆）、状态栏坐标与统计；左键拖拽即时旋转、轻点两下框选、中键平移；右上角无边框视角立方体（拖拽即旋转；点面切到顶/底/前/后/左/右，四元数补间；双击回轴测）；绘制时左上角坐标条（X/Y 或长度+角度，`3600mm` 等写法，⌖ 取光标）；常用快捷键 Ctrl+S/A/X、F2、VV/VG、MA、GP、HH/HR、ZF/ZE、PP/PB、WA/CL/SB/GR |
-| 交换 | OBJ 导入导出、IFC4 导出（三角网格 + IfcMaterial + IfcPresentationLayerAssignment）、构件明细表与 CSV；STEP/STP 导入（网格 + 面颜色，见 `diagnostics/FINDINGS.md`） |
+| 交换 | OBJ 导入导出、IFC4 导出（三角网格 + IfcMaterial + IfcPresentationLayerAssignment）、IFC 导入（`src/import/ifc/`：P21 解析 + 几何求值 + 语义三层，支持 IFC2X3 面模型与 `IFCSTYLEDITEM` 反向样式，构件 / 材质色 / 属性集清单）、构件明细表与 CSV；GB 级 IFC 用 `stream.ts` + `npm run ifc:split` 离线分片后导入，误存为网页的 `.ifc` 用 `github.ts` + `npm run ifc:unpack` 还原；STEP/STP 导入（网格 + 面颜色，见 `diagnostics/FINDINGS.md`） |
 | 持久化 | 本地模式：IndexedDB；服务端模式：Node + SQLite，文档 rev 号 + 版本快照 |
 | 账号与权限 | 注册/登录（scrypt + HMAC token）、项目成员角色（viewer/editor/admin）、只读 UI |
 | 版本与冲突 | 不可变版本快照 + 恢复；rev 乐观并发，冲突时前端提示“加载最新 / 覆盖保存” |
@@ -168,8 +173,10 @@ ProjectDocument
 
 关键决策：
 
-1. **几何双轨**：`bim/geometry.ts` 用 three.js 生成可视化几何（快、可离线）；精确布尔、STEP/IFC 解析放到服务端 OCCT，
-   因为浏览器端 `occt-import-js` 存在面颜色/装配实例缺陷（见 diagnostics），且大模型内存受限。
+1. **几何双轨**：`bim/geometry.ts` 用 three.js 生成可视化几何（快、可离线）；STEP 的 B-rep 走服务端 OCCT
+   （浏览器端 `occt-import-js` 有面颜色/装配实例缺陷，见 diagnostics）。IFC 不进 OCCT：`src/import/ifc/`
+   用纯 TS 直接读 P21 文本并求值常见几何表达，浏览器与 Node 同构、零 WASM 依赖，
+   代价是旋转体 / 扫掠 / 精确布尔尚不支持（明确降级并提示，见 README 的 IFC 导入小节）。
 2. **文档即值**：每次编辑产生新文档对象，命令栈天然支持撤销/重做与协同补丁；
    服务端以 `rev` 做乐观并发，冲突时按元素合并或提示。
 3. **内核与 UI 解耦**：`src/bim/*` 不依赖 React/three 渲染层（几何除外），服务端可直接复用做校验与转换。
@@ -203,6 +210,11 @@ POST   /api/projects/:id/convert      { format: 'step'|'ifc', uploadId } → job
 GET    /api/jobs/:id                  → { status, progress, resultKey }
 WS     /ws/projects/:id               ← { rev, ops[], actorId }（协作与在线状态）
 ```
+
+> 上面是目标形态。当前实现里只有 STEP 走服务端转换（`/api/convert/step`）；
+> IFC 解析是前端纯 TS 模块 `src/import/ifc/`，`/convert` 的 `ifc` 分支并未启用。
+> 若将来要接 IfcOpenShell 补旋转体 / 布尔，只需替换 `geometry.ts` 的求值内核，
+> `document.ts` 的语义结构、`index.ts` 的导入契约与 UI 都不用动。
 
 ## 4. 数据模型（PostgreSQL 草案）
 
@@ -262,6 +274,7 @@ create table ai_messages (
 | M4 视图与出图 | 平面剖切（视图范围、剖切面）、尺寸标注/标高标注/文字、图纸布局 + 视口、PDF/PNG 导出 | 从模型生成带标注的平面图并导出 PDF |
 | **M5a STEP 转换**（已完成） | 服务端 Python + OCP 转换器：XCAF 样式表取逐面颜色、二进制网格协议、前端优先/回退、测试夹具与接口测试 | 吊车 STEP：21,178/21,394 面带色；`npm test` 95 项通过；转换器缺失时自动回退浏览器解析 |
 | **M5b 明细表与 IFC 导出**（已完成） | 构件明细表（材质/长度/面积/体积/三角面，CSV 带 BOM）、IFC4 STEP 导出（层级 + 三角网格 + 材质 + 图层） | IFC 文本含 IFC4 FILE_SCHEMA、IFCBUILDINGSTOREY、IFCMATERIAL、IFCPRESENTATIONLAYERASSIGNMENT；明细表数值由真实几何计算 |
+| **M5c IFC 导入**（已完成） | `src/import/ifc/`：通用 P21 解析 + 几何求值 + 语义层 + 统一导入契约；注册进 catalog 后 UI / 拖拽 / 批量导入零改动；`stream.ts` 流式索引与 `ifc:split` 离线分片应对 GB 级文件，`github.ts` 与 `ifc:unpack` 还原误存为网页的 `.ifc` | 35 项断言：`exportIfc` → 导入往返、毫米 / 英寸单位、placement、挤出 / B-rep / 镶嵌 / IFC2X3 面模型 / mapped item、反向样式取色、属性集、楼层、blocked 降级、分片自洽、GitHub 网页还原与四份 buildingSMART 样例真实导入；解析器按需动态加载成独立 chunk |
 | **M6 实时协作基础**（已完成） | WebSocket 房间、在线状态、按构件 id 的差分广播与落库、实时角色校验、断线重连与 HTTP 降级 | 两人同时编辑不同构件互不覆盖；viewer 实时被拒；断线自动重连；`npm test` 覆盖 12 项协作用例 |
 | M6+ 协作深化（后续） | 光标/选区共享、评论与标记、离线编辑合并（CRDT/OT）、大网格外置 | 同一构件并发编辑可合并；评论可定位到构件 |
 | **M7 AI 建模**（已完成） | 文本 → 结构化 BIM 指令、Mock/OpenAI 兼容 provider、服务端校验 + rev + 审计 + 撤销、协作广播、AI 面板 | 无 key 也能演示；配置 key 后真实模型可用；135 项测试通过；非法指令不落库、viewer 被拒 |
@@ -272,7 +285,9 @@ create table ai_messages (
 | **M9 Revit 式编辑与图层/材质**（已完成） | 命令状态机、选项栏、幽灵预览、临时尺寸、对象捕捉、拖移/拖拽复制、双字母快捷键；图层管理器、类别可见性替换、材质浏览器 | 49 项图层/材质内核断言 + 修改命令/IFC/明细表测试全通过；图层/材质参与撤消与协作同步 |
 | **M10 参数关联更新（本次完成）** | 全局参数 + 安全公式求值器（无 eval）、类型/实例参数 `fx` 绑定、依赖图拓扑序重算、循环与非法公式诊断、属性面板与四页签管理器、协作差分 | 参数内核断言（公式/单位/依赖/循环/联动/体积/迁移/差分）全通过；改驱动参数后几何/明细表/IFC/协作端同步更新 |
 
-> IFC **导入**、视图样板、按视图保存的可见性替换、过滤器规则表达式、图层线宽/线型仍属后续工作；
+> 视图样板、按视图保存的可见性替换、过滤器规则表达式、图层线宽/线型仍属后续工作；
+> IFC 导入已可用，但旋转体 / 扫掠 / 精确布尔 / IFCXML 尚未支持（可换服务端 IfcOpenShell 内核补齐）；
+> 浏览器端不做整份 GB 级文件的加载（100 MB 文本 / 200 万实体上限），这类文件走 `stream.ts` 离线分片；
 > 参数侧后续补共享参数、族参数/类型目录与迭代收敛约束。
 
 ## 6. 实时协作机制
@@ -463,6 +478,6 @@ npm run server             # 启动 API（默认 8787）
 - 15 项 AI 集成测试（方案生成不落库、应用 rev、对话改厚度/删除、非法指令、viewer 权限、审计、doc 广播）
 - 8 项 AI provider 测试（配置、工具调用解析、content 兜底、错误处理）
 - 26 项系统管理测试（管理员引导、用户 CRUD、密码重置、管理员保护、删除限制、AI 设置加密/掩码/清除、权限）
-- 修改命令 / 吸附 / 框选 / 设置 / IFC / 明细表 / **图层与材质（49 项断言）** / **参数关联（38 项断言：公式求值、单位、依赖拓扑、循环、联动、体积、迁移、差分）** / **撤销栈（12 项断言：连按撤销、重做、分支清理、50 步上限、不可变）** / **坐标输入（26 项断言：mm/cm/m 换算、非法输入、极坐标与轴网方向）** 内核测试
+- 修改命令 / 吸附 / 框选 / 设置 / IFC 导出与明细表 / **IFC 导入（35 项断言：P21 解析、往返、单位、几何表达、语义、降级、流式分片、网页还原）** / **图层与材质（49 项断言）** / **参数关联（38 项断言：公式求值、单位、依赖拓扑、循环、联动、体积、迁移、差分）** / **撤销栈（12 项断言：连按撤销、重做、分支清理、50 步上限、不可变）** / **坐标输入（26 项断言：mm/cm/m 换算、非法输入、极坐标与轴网方向）** 内核测试
 
 另有 SSR 渲染冒烟（主界面/登录页/版本弹窗/成员弹窗/只读属性面板）与 Vite `/api`、`/ws` 代理验证。

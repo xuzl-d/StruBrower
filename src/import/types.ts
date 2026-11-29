@@ -32,8 +32,10 @@ export interface ImportedModel {
   blocked?: { reason: string; steps: string[] };
   /** 文件内嵌的预览图（SKP 的 preview），导入对话框里显示，证明「文件读到了」 */
   previewDataUrl?: string;
-  /** 诊断信息：容器内的流清单等，折叠显示 */
+  /** 诊断信息：容器内的流清单、IFC 构件清单等，折叠显示 */
   details?: string[];
+  /** 折叠区的标题，未给时用默认的「容器内容」 */
+  detailsLabel?: string;
 }
 
 export interface ImportContext {

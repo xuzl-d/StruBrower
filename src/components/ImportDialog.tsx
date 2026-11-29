@@ -53,6 +53,19 @@ export default function ImportDialog({ fileName, model, onCancel, onConfirm }: I
 
   const blocked = model.blocked;
 
+  // 折叠清单在「可读」与「被挡住」两条分支里共用一份，标题由格式决定
+  // （SKP 是容器流清单，IFC 是构件语义清单）。
+  const detailsBlock = model.details && model.details.length > 0 ? (
+    <div className="import-details">
+      <button className="import-details-toggle" onClick={() => setShowDetails((value) => !value)}>
+        {showDetails ? '▾' : '▸'} {model.detailsLabel ?? '容器内容'}（{model.details.length} 项）
+      </button>
+      {showDetails && (
+        <pre className="import-streams">{model.details.join('\n')}</pre>
+      )}
+    </div>
+  ) : null;
+
   return (
     <ModalShell cardClassName="modal-card import-card" cardStyle={{ width: 'min(600px, 94vw)' }} ariaLabel="导入模型">
       <div className="modal-head">
@@ -81,16 +94,7 @@ export default function ImportDialog({ fileName, model, onCancel, onConfirm }: I
                 {model.notices.map((notice) => <li key={notice}>{notice}</li>)}
               </ul>
             )}
-            {model.details && (
-              <div className="import-details">
-                <button className="import-details-toggle" onClick={() => setShowDetails((value) => !value)}>
-                  {showDetails ? '▾' : '▸'} 容器内容（{model.details.length} 项）
-                </button>
-                {showDetails && (
-                  <pre className="import-streams">{model.details.join('\n')}</pre>
-                )}
-              </div>
-            )}
+            {detailsBlock}
           </>
         ) : (
           <>
@@ -126,6 +130,7 @@ export default function ImportDialog({ fileName, model, onCancel, onConfirm }: I
                 {model.notices.map((notice) => <li key={notice}>{notice}</li>)}
               </ul>
             )}
+            {detailsBlock}
             <div className="modal-note">
               导入后是一个整体网格构件，可移动 / 旋转 / 缩放 / 布尔，也可再次导入其它模型叠加。
             </div>

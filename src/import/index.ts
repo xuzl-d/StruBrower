@@ -35,6 +35,7 @@ const PARSERS: Record<string, () => Promise<Parser>> = {
   '3mf': () => import('./tds').then((module) => module.parse3mf),
   dxf: () => import('./dxf').then((module) => module.parseDxf),
   skp: () => import('./skp').then((module) => module.parseSkp),
+  ifc: () => import('./ifc/index').then((module) => module.parseIfc),
 };
 
 /** 解析一个文件（不写项目）。name 用于判断格式与生成构件名。 */

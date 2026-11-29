@@ -116,6 +116,12 @@ interface ImportProgress {
   percent: number | null;
 }
 
+/**
+ * 浏览器一次性读入的上限：GB 级文件会在 FileReader / TextDecoder 阶段直接把页面打崩，
+ * 必须在读之前拦下来（STEP 走 OCCT 链路、ydb 走结构模型链路，都不受此限制）。超大 IFC 用 npm run ifc:split 离线分片。
+ */
+const MAX_BROWSER_IMPORT_BYTES = 200 * 1024 * 1024;
+
 function readFileWithProgress(
   file: File,
   mode: 'text' | 'buffer',
@@ -1955,6 +1961,12 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
         setMessage('正在解析 STEP 文件…');
         await importStepFile(file, report);
       } else {
+        if (file.size > MAX_BROWSER_IMPORT_BYTES) {
+          throw new Error(
+            `文件 ${(file.size / 1_048_576).toFixed(0)} MB 过大，浏览器无法一次性读入；`
+            + 'IFC 请先运行 npm run ifc:split -- <文件> 离线分片后再导入，其它格式请先简化网格或转换。',
+          );
+        }
         setMessage(`正在解析 ${file.name}…`);
         report('读取文件', 5);
         const buffer = (await readFileWithProgress(file, 'buffer', (ratio) => {

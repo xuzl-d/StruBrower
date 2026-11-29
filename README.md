@@ -1,6 +1,6 @@
 # StruBrowser
 
-浏览器端 BIM 工作台（Revit 类工作流的 Web 实现）。当前版本 **v0.9 · BIM 内核 + Revit 式通用编辑 + 图层/材质管理 + 参数关联 + 明细表/IFC4 + 服务端协作 + AI 建模**：
+浏览器端 BIM 工作台（Revit 类工作流的 Web 实现）。当前版本 **v0.9 · BIM 内核 + Revit 式通用编辑 + 图层/材质管理 + 参数关联 + 明细表 / IFC4 双向交换 + 服务端协作 + AI 建模**：
 构件是「类型 + 参数 + 标高约束」的族实例，几何实时生成；修改命令按 Revit 的「选择 → 命令 → 视口取点 → 幽灵预览 → 完成」工作，
 类型尺寸可绑定公式并由全局参数驱动，图层/材质/参数都随项目保存并参与多人实时同步。
 
@@ -82,9 +82,11 @@
 **数据与交换**
 - 文档 schema v2（含 `layers` / `categoryOverrides` / 材质物理属性 / `parameters` 与类型·实例 `formulas`）；本地模式 IndexedDB，服务端模式 SQLite；
   v1 网格文档、旧版无图层文档都会自动迁移并按类别归入默认图层。
-- **模型导入**：glTF/GLB、OBJ、FBX、COLLADA(.dae)、STL、PLY、OFF、3DS、3MF、DXF（三维面）、SketchUp(.skp) 与 STEP/STP，
-  导入前可选择向上轴与单位（详见[模型导入](#模型导入)）；导出 OBJ（Z-up → Y-up）。
+- **模型导入**：glTF/GLB、OBJ、FBX、COLLADA(.dae)、STL、PLY、OFF、3DS、3MF、DXF（三维面）、SketchUp(.skp)、
+  IFC(.ifc) 与 STEP/STP，导入前可选择向上轴与单位（详见[模型导入](#模型导入)）；导出 OBJ（Z-up → Y-up）。
 - STEP/STP 导入：服务端模式下走 OCCT 转换器保留逐面颜色，纯浏览器模式回退 occt-import-js。
+- **IFC 导入**：纯 TS 解析模块（`src/import/ifc/`）读 IFC2X3 / IFC4，构件按 IFC 产品拆成带颜色的网格，
+  并保留 GUID / 类别 / 标高 / 材质 / 属性集清单；三层 API 可被 UI、脚本与服务端复用，详见 [IFC 导入](#ifc-导入)。
 - **IFC4 导出**：IFCPROJECT / IFCBUILDING / IFCBUILDINGSTOREY 层级、IFCPOLYGONALFACESET 三角网格，
   并输出 `IFCMATERIAL` + `IFCRELASSOCIATESMATERIAL`（材质）与 `IFCPRESENTATIONLAYERASSIGNMENT`（图层）。
 - **构件明细表**：长度 / 面积 / 体积 / 三角面按真实几何统计，可导出带 BOM 的 CSV（Excel 直接打开中文不乱码）。
@@ -311,7 +313,7 @@ npm run server   # 重启后生效
 
 ## 模型导入
 
-「管理 → 导入模型」支持 12 种格式，也可以直接把文件**拖进窗口**（可多选，`.gltf` 请连同 `.bin` / 贴图一起拖入）。
+「管理 → 导入模型」支持 13 种格式，也可以直接把文件**拖进窗口**（可多选，`.gltf` 请连同 `.bin` / 贴图一起拖入）。
 
 | 格式 | 扩展名 | 轴向 / 单位 | 说明 |
 | --- | --- | --- | --- |
@@ -327,6 +329,7 @@ npm run server   # 重启后生效
 | DXF | `.dxf` | Z-up / 读 `$INSUNITS` | 只导入 3DFACE / POLYLINE 网格 / MESH；线框会统计并提示忽略 |
 | SketchUp | `.skp` | 读 `meta.dat`（米 / 厘米 / 毫米 / 英寸）/ Z-up | CFB 与 VFF(ZIP) 两种容器都认，见下方说明 |
 | STEP / STP | `.step` `.stp` | Z-up / 米 | 走 OCCT（服务端可保留逐面颜色），见上一节 |
+| IFC | `.ifc` | Z-up / 读 `IFCUNITASSIGNMENT` | 构件语义 + 镶嵌 / B-rep / 挤出 / 映射复用 → 三角网格，见下节 |
 
 **导入前确认轴向与单位**：解析完成后会弹出确认框，显示构件数、三角面数、原始尺寸与「导入后尺寸」，
 可切换向上轴（Y→Z 旋转 90°）和单位（自动 / 米 / 毫米 / 厘米 / 英寸 / 英尺）。
@@ -349,6 +352,92 @@ npm run server   # 重启后生效
 
 已用 `model/` 下两份真实文件验证：`Pavilion+Chinese+otter.skp`（21.0.0 / Millimeter / 37 个材质 / model.dat 7.6 MB）、
 `Chinese-style+pavilion.skp`（26.2.0 / Centimeter / 5 个材质）；两者都是 VFF 容器，预览图与元信息都能读出来。
+
+### IFC 导入
+
+`.ifc` 走 `src/import/ifc/` 里的纯 TS 解析器，不引入 web-ifc / WASM，浏览器与 Node 都能用。
+格式注册进 `import/catalog.ts` 后，文件选择器、拖入窗口、批量排队、导入确认框自动共用同一个入口，
+不需要在 UI 或 AI 链路里再写一遍解析。三层 API 按需选一层：
+
+| 层 | 入口 | 产出 |
+| --- | --- | --- |
+| P21 语法 | `parseStepText(text)` / `StepIndex` | 实体表、引用解引用、typed 值、字符串转义（普通 STEP 也能读） |
+| IFC 语义 | `parseIfcDocument(text)` | 构件（GUID / 类别 / 名称 / 楼层 / 材质 / 颜色 / 属性集 / 三角汤）、单位、标高、诊断清单 |
+| 导入契约 | `parseIfc(buffer, context)` | `ImportedModel`，交给统一管线归一轴向与单位 |
+
+另有 `partsFromIfcDocument()`（语义 → 带颜色网格）与 `summarizeIfcDocument()`（给 AI / 日志的紧凑摘要）。
+`step.ts` / `geometry.ts` / `document.ts` 不依赖 three 或 DOM，只有 `index.ts` 做 three 适配，
+因此 esbuild 可以直接把它们打进服务端脚本；前端则按需动态加载成独立 chunk。
+
+支持的表达：`IFCPOLYGONALFACESET` / `IFCTRIANGULATEDFACESET`、`IFCFACETEDBREP` /
+`IFCADVANCEDBREP` / `IFCSHELLBASEDSURFACEMODEL`、`IFCFACEBASEDSURFACEMODEL` /
+`IFCCONNECTEDFACESET`（IFC2X3 面模型，FACE → FACEBOUND → POLYLOOP）、
+`IFCEXTRUDEDAREASOLID`（矩形 / 圆 / 任意闭合轮廓，凹多边形耳切）、`IFCMAPPEDITEM`（表示复用 + 变换算子）、
+`IFCLOCALPLACEMENT` 变换链；长度单位读 `IFCSIUNIT` 前缀与 `IFCCONVERSIONBASEDUNIT`（毫米、英寸等）。
+材质色取 `IFCCOLOURRGB`，兼容 IFC4 正向样式与 IFC2X3 的 `IFCSTYLEDITEM` 反向挂载；
+属性集取 `IFCPROPERTYSET`，楼层取 `IFCRELCONTAINEDINSPATIALSTRUCTURE`。
+
+不支持的表达（旋转体 / 扫掠 / 精确布尔 / 曲面）不会让整份文件失败：布尔结果降级取第一操作数，
+其余记进提示，确认框的「IFC 构件清单」里会列出读到的构件与属性；
+完全读不出几何时给出转换建议（导出 IFC4 镶嵌，或转 glTF / OBJ / STEP）。
+
+边界：导入后是整体 `mesh` 构件，不参与类型 / 标高联动；属性集只作本次导入的诊断清单，不写入构件参数；
+带洞截面按实心近似、型钢截面按包络矩形近似；IFCXML / IFCZIP 不支持。
+
+测试：`npx esbuild scripts/ifc-import-test.ts --bundle --platform=node --format=esm --outfile=.tmp/ifc-import-test.mjs --log-level=warning && node .tmp/ifc-import-test.mjs`
+（35 项断言：P21 词法、自家 `exportIfc` → 导入往返、毫米 / 英寸单位、placement、挤出 / B-rep / 镶嵌 /
+IFC2X3 面模型 / mapped item、反向样式取色、属性集、楼层、blocked 降级、错误输入，流式索引与分片自洽，
+以及 GitHub 网页还原与四份 buildingSMART 认证样例的真实导入；已挂入 `npm test`。）
+
+### 下载下来的是网页？先还原成 IFC
+
+从 GitHub 代码页「另存为」得到的 `.ifc` 常常其实是 **HTML 网页**：页面把文件内容嵌在 `rawLines`
+里（小文件）或只留一个 `rawBlobUrl`（大文件）。直接拖进窗口会报「不是有效的 IFC/STEP 文件」，
+现在导入器会检测 HTML 并提示用下面的命令还原：
+
+```bash
+npm run ifc:unpack -- model/xxx.ifc            # 原地还原，原网页备份到 .tmp/ifc-html-backup/
+npm run ifc:unpack -- model                    # 批量处理目录里的所有 .ifc
+npm run ifc:unpack -- model/xxx.ifc --dry-run  # 只看识别结果与来源，不写盘
+npm run ifc:unpack -- model/xxx.ifc --out out  # 输出到别处，不动原文件
+```
+
+`src/import/ifc/github.ts` 是可复用的纯字符串内核：识别网页、提取 `rawLines`（不会被行内 `]` 或转义引号截断）、
+找 `rawBlobUrl`，并把 `github.com/.../raw/...` 转成稳定的 `raw.githubusercontent.com` 直链；下载和写盘在 CLI 里。
+已经是 IFC 文本的文件会跳过，不会重复处理。
+
+`model/` 下的四份 buildingSMART 认证样例（`Building-Structural` / `Infra-Bridge` /
+`Infra-Landscaping` / `Infra-Road`）最初就是这样存下来的网页，已用该命令还原并逐一验证：
+分别读出 15 / 48 / 101 / 45 个带几何构件、1,396 / 13,292 / 19,388 / 2,384 个三角面，毫米单位与原始样式色都在。
+其中没有几何的条目是 `IFCELEMENTASSEMBLY` 组合节点（几何在子构件里），属于正常 IFC 语义，不是解析失败。
+
+### 超大 IFC：先离线分片再导入
+
+浏览器端 `parseStepText()` 要整份文本进内存，因此有 **100 MB 文本 / 200 万实体** 的保护上限；
+施工图的整栋 IFC 动辄上 GB，直接拖进窗口会读到「文件过大」甚至浏览器内存不足。
+这类文件用 `npm run ifc:split` 在 Node 侧离线拆成自洽的小 IFC，再逐个（或只挑需要的分片）导入：
+
+```bash
+npm run ifc:split -- model/xxx.ifc                       # 默认 600 构件/组，再按 50 万实体/片自适应细分
+npm run ifc:split -- model/xxx.ifc --max-products 300   # 更碎的初始分组
+npm run ifc:split -- model/xxx.ifc --max-entities 200000 # 限制每片闭包实体数（默认 500000）
+npm run ifc:split -- model/xxx.ifc --storey 20F         # 只切名称含 20F 的楼层
+npm run ifc:split -- model/xxx.ifc --by-storey          # 改为按楼层切（导出器楼层归属正确时）
+npm run ifc:split -- model/xxx.ifc --limit 1 --dry-run  # 先看分组与规模，不写文件
+```
+
+`src/import/ifc/stream.ts` 是这条链路的可复用内核（纯 TS、零依赖，不进浏览器包）：
+`IfcRecordScanner` 分块切 P21 记录（字符串里的 `;` 不会误切），`createIndexCollector()` 把整份文件
+压成紧凑的 id → 类型 / 引用索引，`assignShards()` 从每组构件做引用闭包，把几何、placement、
+单位、项目上下文、反向挂载的 `IFCSTYLEDITEM` / 属性关系一并纳入；`countShardEntities()` 统计每片体积，
+超阈值的组自动二分细分。写出的分片保留原始实体 id 与行文本，仍然是合法 IFC，可以直接喂回
+`parseIfcDocument()` / 导入管线，语义与颜色不丢；输出目录里的 `manifest.json` 记录每片的楼层、构件数与实体数。
+
+实测 `model/ifcData(IFC2x3).ifc`（YJK4.3，1.5 GB / 2100 万实体 / 31,704 构件）：
+建索引 34 s，初始 53 组 → 自适应细分成 79 片（最大 35 MB / 45.8 万实体），全程 124 s。
+抽样读回：小片 1.6 MB 用 83 ms 出 2,300 三角面，大片 35 MB 用 1.2 s 出 74,300 三角面，
+毫米单位与 `#5f6978` / `#d2d2d2` / `#00ffff` 等样式色都正确。
+注意这份文件把全部构件挂在同一个 `IFCBUILDINGSTOREY`（-2F），所以**默认按构件数切**而不是按楼层切。
 
 测试：`npx esbuild scripts/import-test.ts --bundle --platform=node --format=esm --outfile=.tmp/import-test.mjs --log-level=warning && node .tmp/import-test.mjs`
 （每种格式现场生成一个立方体走完整管线；glTF 用 `downloads/pavilion-ref/pavilion.glb` 真实样例；SKP 用最小 CFB 容器 + 65 字节头接 ZIP 的 VFF 容器，各验一遍容器解析与元信息。）
@@ -431,9 +520,10 @@ src/
                   layers（图层与材质内核）/ parameters（参数与公式、依赖图、重算）/ ifc（IFC4）/ schedule（明细表）/ template / edit
   data/           数据访问层（Repository 接口、IndexedDB、HTTP + 认证/版本/成员 API）
   collab/         协作差分（diff.ts，支持 layers / categoryOverrides）与 WebSocket 客户端
-  step/convert.ts 服务端 STEP 网格解码（magic/header/positions/colors）
-  import/         模型导入管线：catalog（格式目录）+ 各格式解析器（glTF/OBJ/FBX/DAE/STL/PLY/OFF/3DS/3MF/DXF/SKP）
+  import/         模型导入管线：catalog（格式目录）+ 各格式解析器（glTF/OBJ/FBX/DAE/STL/PLY/OFF/3DS/3MF/DXF/SKP/IFC）
+                  + ifc/（P21 语法 · 几何求值 · IFC 语义 · three 适配 · stream 超大文件流式索引 · github 网页还原）
                   + index（轴向·单位归一、合并成 MeshInstance）；解析器按需动态加载
+  step/convert.ts 服务端 STEP 网格解码（magic/header/positions/colors）
   components/     Ribbon、项目浏览器、属性面板、选项栏、图层/材质/参数管理器、明细表、登录页；
   components/account/  账户中心（个人资料 / 安全 / 我的项目 / 软件设置 / 用户管理 / AI 设置 / 系统与审计）
   ModelViewport   三维/平面视图、绘制工具、幽灵预览、临时尺寸、取点与拾取
@@ -482,7 +572,9 @@ diagnostics/           STEP 颜色丢失问题的定位报告与复现脚本
 - 协作采用按构件 id 的 LWW 合并，无 CRDT/OT、光标共享、评论与离线编辑合并（M6+）。
 - 断线期间的编辑走 HTTP 保存，重连后按构件 id 覆盖服务端；大网格构件（STEP 导入）的补丁仍传输整块几何。
 - 无门窗洞口、墙连接/剪切、草图约束与尺寸标注（M3）。
-- 平面视图尚无剖切范围与填充（M4）；明细表与 IFC4 导出已可用，但 IFC 导入、视图样板与图纸尚未实现（M5）。
+- 平面视图尚无剖切范围与填充（M4）；明细表、IFC4 导出与 IFC 导入已可用，但 IFC 导入尚不支持旋转体 / 扫掠 / 精确布尔与 IFCXML，视图样板与图纸仍未实现（M5）。
+- 浏览器单次导入受 100 MB 文本 / 200 万实体上限约束；GB 级 IFC 需先用 `npm run ifc:split` 离线分片（见[超大 IFC](#超大-ifc先离线分片再导入)）。
+- 从网页另存的 `.ifc` 要先 `npm run ifc:unpack` 还原（见[下载下来的是网页？](#下载下来的是网页先还原成-ifc)）。
 - 图层是项目级（非按视图保存），暂不支持视图样板、过滤器规则表达式与图层线型/线宽。
 - 参数为项目级，暂不支持跨项目共享参数、族参数/类型目录与参数化的阵列约束；重算按依赖图单次拓扑序执行，不做迭代收敛。
 - 文档整包存 SQLite，大网格（STEP 导入）尚未外置到对象存储；服务端为无类型 JS，接入 PostgreSQL 时补齐。

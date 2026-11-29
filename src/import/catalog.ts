@@ -27,9 +27,10 @@ export const IMPORT_FORMATS: ImportFormatMeta[] = [
   { id: 'dxf', label: 'DXF（三维面）', extensions: ['dxf'], hint: '只导入 3DFACE / 网格实体，线框会被忽略' },
   { id: 'skp', label: 'SketchUp（.skp）', extensions: ['skp'], hint: '读取版本 / 单位 / 预览，几何需先导出 DAE 或 OBJ' },
   { id: 'ydb', label: '盈建科结构模型（.ydb）', extensions: ['ydb'], hint: 'YJK 结构模型（SQLite）；语义导入柱 / 梁 / 墙 / 支撑 / 板与楼层' },
+  { id: 'ifc', label: 'IFC（IFC2X3 / IFC4）', extensions: ['ifc'], hint: '读取构件 / 标高 / 材质 / 属性，几何转三角网格（Z-up，单位按文件声明）' },
 ];
 
-/** 文件选择器的 accept 串（STEP 由 OCCT 链路单独处理，见 App）。 */
+/** 文件选择器的 accept 串（STEP 由 OCCT 链路单独处理，IFC 由 ifc/ 解析器处理）。 */
 export const IMPORT_ACCEPT = IMPORT_FORMATS
   .flatMap((format) => format.extensions.map((extension) => `.${extension}`))
   .join(',');

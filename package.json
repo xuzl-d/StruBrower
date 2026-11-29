@@ -23,7 +23,9 @@
     "modifiers": "esbuild scripts/modifiers-demo.ts --bundle --platform=node --format=esm --outfile=.tmp/modifiers.mjs --log-level=warning && node .tmp/modifiers.mjs",
     "constraint": "esbuild scripts/constraint-demo.ts --bundle --platform=node --format=esm --outfile=.tmp/constraint.mjs --log-level=warning && node .tmp/constraint.mjs",
     "merge": "esbuild scripts/merge-parts.ts --bundle --platform=node --format=esm --outfile=.tmp/merge-parts.mjs --log-level=warning && node .tmp/merge-parts.mjs",
-    "query": "esbuild scripts/model-query.ts --bundle --platform=node --format=esm --outfile=.tmp/model-query.mjs --log-level=warning && node .tmp/model-query.mjs"
+    "query": "esbuild scripts/model-query.ts --bundle --platform=node --format=esm --outfile=.tmp/model-query.mjs --log-level=warning && node .tmp/model-query.mjs",
+    "ifc:split": "esbuild scripts/ifc-split.ts --bundle --platform=node --format=esm --outfile=.tmp/ifc-split.mjs --log-level=warning && node --max-old-space-size=4096 .tmp/ifc-split.mjs",
+    "ifc:unpack": "esbuild scripts/ifc-unpack.ts --bundle --platform=node --format=esm --outfile=.tmp/ifc-unpack.mjs --log-level=warning && node .tmp/ifc-unpack.mjs"
   },
   "dependencies": {
     "esbuild": "^0.28.2",
