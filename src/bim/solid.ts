@@ -2718,7 +2718,6 @@ export function solidFeatureGroups(feature: SolidFeature): SolidFieldGroup[] {
         if (!Number.isFinite(value)) continue;
         const range = ranges[name];
         const lo = Array.isArray(range) ? finite(range[0], value * 0.5) : value * 0.5;
-        const hi = Array.isArray(range) ? finite(range[1], value * 1.5 || value + 0.1) : (value === 0 ? value + 0.1 : value * 1.5);
         const step = Array.isArray(range) && range.length > 2 ? finite(range[2], 0.01) : 0.01;
         size.push({
           key: `shape.params.${name}`,

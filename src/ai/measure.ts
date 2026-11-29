@@ -367,7 +367,7 @@ function describeAxialProfile(session: SolidSession, request: Extract<AiMeasureR
     bands[index]!.axis = lo + (span * (index + 0.5)) / BANDS;
   }
   // 薄片零件（比如分体罩环）各自算一个截面；连续曲面（grille 的一整张网）才按顶点分带。
-  const singleSlice = new Map<number, { axis: number; radius: number; count: number }>();
+  const singleSlice = new Map<string, { axis: number; radius: number; count: number }>();
   for (const part of ref.parts) {
     const position = part.geometry.getAttribute('position');
     if (!position) continue;
