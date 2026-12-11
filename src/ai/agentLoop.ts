@@ -47,6 +47,7 @@ export interface AgentDecision {
   calls?: AgentToolCall[];
   /** 服务端工具在响应里已经执行好的只读结果（search_recipes 等），需回灌给模型 */
   notes?: string;
+  warning?: string;
 }
 
 /** 截到的一张视角图 */
@@ -103,6 +104,7 @@ export interface AgentRun {
   criteria: string[];
   /** 独立验收驳回过几次 */
   verifyFailures: number;
+  failures: string[];
   error?: string;
 }
 
@@ -114,6 +116,8 @@ export interface AgentDeps {
    * 没有单独提供时退回 goal——此时「继续」会被当成需求，容易跑偏。
    */
   originalGoal?: string;
+  /** 当前任务的显式要求，按用户提出的顺序排列。 */
+  instructions?: string[];
   /**
    * 上次自检形成的验收清单：中途补一句「再改改」会开一轮新循环，
    * 不清空就沿用旧清单，否则独立验收没有硬标准，模型只会反复截图不收尾。
@@ -137,6 +141,8 @@ export interface AgentDeps {
     goal: string;
     criteria: string[];
     images: string[];
+    imageLabels: string[];
+    referenceImages: string[];
     measureText?: string;
     step: number;
   }): Promise<{ pass: boolean; failures: string[]; evidence?: string }>;
@@ -159,6 +165,7 @@ export interface AgentDeps {
    * 「自检」这个名字得对得起——光看特征树数字就说没问题，正是「不像」的老毛病。
    */
   ensureFirstLook?: boolean;
+  includeShotsInPlan?: boolean;
 }
 
 /**
@@ -200,6 +207,18 @@ export const FIRST_LOOK_VIEWS: AiInspectView[] = [
 export function clipGoal(goal: string): string {
   const text = String(goal ?? '').replace(/\s+/g, ' ').trim();
   return text.length <= GOAL_CLIP ? text : `${text.slice(0, GOAL_CLIP)}…`;
+}
+
+export function isContinuation(text: string): boolean {
+  return /^(继续(?:吧|做|改|修|核对)?|接着(?:做|改|修)?|再改改|再试一次|continue)[\s。！!]*$/i.test(text.trim());
+}
+
+function acceptanceGoal(goal: string, originalGoal?: string, instructions?: string[]): string {
+  const task = instructions?.length ? instructions : [
+    originalGoal?.trim(),
+    !isContinuation(goal) ? goal.trim() : '',
+  ];
+  return [...new Set(task.filter(Boolean))].join('\n').trim() || goal.trim();
 }
 
 /** 视角列表的指纹：只有「要的还是一样的视角」才算出重复（角度先归一化，400° 与 40° 是同一个方向） */
@@ -297,7 +316,8 @@ export function extractActions(decision: AgentDecision, canMeasure = true, canTo
     }
   }
   // 扁平 done 也算（有些模型在 calls 里没写 finish，但 done=true）
-  if (decision.done === true) actions.finish = true;
+  if (Array.isArray(decision.ops)) actions.ops = decision.ops;
+  if (typeof decision.done === 'boolean') actions.finish = decision.done;
   if (!actions.criteria.length) actions.criteria = normalizeCriteria(decision.criteria);
   return actions;
 }
@@ -315,6 +335,7 @@ export function stepPrompt(args: {
   maxSteps: number;
   goal: string;
   originalGoal?: string;
+  instructions?: string[];
   applyNote?: string;
   applyError?: string;
   shots: Array<{ label: string }>;
@@ -324,7 +345,7 @@ export function stepPrompt(args: {
   criteria?: string[];
   verifyText?: string;
 }): string {
-  const { step, maxSteps, goal, originalGoal, applyNote, applyError, shots, referenceCount = 0, measureText, toolNotes, criteria = [], verifyText } = args;
+  const { step, maxSteps, goal, originalGoal, instructions, applyNote, applyError, shots, referenceCount = 0, measureText, toolNotes, criteria = [], verifyText } = args;
   const lines: string[] = [`[自检第 ${step}/${maxSteps} 步]`];
 
   if (applyError) {
@@ -344,24 +365,19 @@ export function stepPrompt(args: {
   }
   if (measureText) lines.push(measureText);
 
-  // 锚点是会话最初那条真实需求；「继续」「再改改」只是本轮动作，不能顶替需求原话。
-  // 两者不同时都给模型看，并明确分工，避免它把「继续」当成要建的东西。
-  const anchor = originalGoal?.trim() ? originalGoal : goal;
-  lines.push(`用户的需求原话始终是：「${clipGoal(anchor)}」`);
-  if (anchor.trim() !== goal.trim()) {
-    lines.push(`你这次输入的是「${clipGoal(goal)}」——这是让我继续改的指令，不是新需求；上面那条原话才是判定完成的依据，不要因为改了几轮就换目标。`);
-  }
+  lines.push('【当前有效需求】按提出顺序排列，后提出的明确改动覆盖冲突的旧要求，其余要求继续有效。',
+    acceptanceGoal(goal, originalGoal, instructions));
   if (verifyText) lines.push(`独立验收没有通过：${verifyText}。证据不足或未达成的项必须继续改，不要再声称完成。`);
   if (criteria.length) {
     lines.push(`验收清单（这是本次的硬标准，逐项核对，未全过不得写 done）：`, criteria.map((item, index) => `${index + 1}. ${item}`).join('\n'));
   }
   lines.push(
-    '现在自己决定下一步，不要反问用户；只有关键尺寸、用途或参照无法合理估计时才提出具体问题：',
+    '只在缺少决定性信息时提出一个具体问题，其他情况直接选择下一步。',
     '- 先列出观察到的主要差异，按整体轮廓、比例与位置、连接与间隙、显著细节排序；优先修影响最大的差异。',
     '- 不确定某类物体怎么做、想复用现成案例时，先用 search_recipes / describe_model 查资料，再据结果建模，不要凭印象硬拼。',
     '- 修改前核对特征的形状和变换；曲面有凹凸或转折时使用足够的截面或轮廓点，不用叠放的方块掩盖主形状错误。',
     '- 每次修改后用相近视角复核；对遮挡、未截到或缺少工具证据的部位标为未验证；需要核对位置、间距或穿插时用 measure，没有测量结果就不要声称已经测量。',
-    '- 验收清单每一项都核对通过、且确实满足需求 → 调用 finish（或 done:true），reply 逐项说明你在图里/测量里核对到了什么；',
+    '- 有当前版本的逐项证据时请求 finish，验收结果由验收服务决定；证据不足时查询需要的视角或数值。',
     '- 还没满足 → 优先用 apply_bim_ops 里的 setDimensions / editFeature / addFeature 精确修改；基本形状错误时用 replaceFeature 替换对应特征，并再给 inspect 复核；',
     '- 不要重复上一轮已经看过的同一组视角却不做任何修改。',
   );
@@ -373,13 +389,11 @@ export function stepPrompt(args: {
 
 /**
  * 打转时召回知识换策略：成功返回一段提示（计入 recalls），失败返回空串。
- * 用 noteParts 里是否有「已召回知识」标记防止反复召回。
  */
-async function maybeRecall(deps: AgentDeps, step: number, noteParts: string[]): Promise<string> {
+async function maybeRecall(deps: AgentDeps, step: number): Promise<string> {
   if (!deps.recall) return '';
-  if (noteParts.some((part) => part.includes('【已召回知识】'))) return '';
   try {
-    const text = await deps.recall(deps.goal);
+    const text = await deps.recall(acceptanceGoal(deps.goal, deps.originalGoal, deps.instructions));
     if (!text?.trim()) return '';
     deps.onStage?.({ type: 'recall', step, text });
     return `【已召回知识——换一个策略试试，不要重复上一轮】\n${text}`;
@@ -410,15 +424,18 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
   let lastApplyNote = '';
   let criteria: string[] = (deps.initialCriteria ?? []).slice(0, 8);
   let verifyFailures = 0;
+  let failures: string[] = [];
+  let criteriaSet = false;
   let lastVerifyText = '';
   let lastShots: AgentShot[] = [];
   let lastMeasureText = '';
+  let recallAttempted = false;
   const verifyIdleLimit = 2;
   let verifyIdle = 0;
 
   const finish = (reason: AgentEndReason): AgentRun => ({
     reason, steps, applied, shots, toolCalls, recalls, reply,
-    criteria: [...criteria], verifyFailures,
+    criteria: [...criteria], verifyFailures, failures,
     ...(reason === 'apply-failed' && lastApplyError ? { error: lastApplyError } : {}),
   });
   const follow = (info: {
@@ -428,15 +445,17 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
     const captured = info.shotList ?? [];
     if (captured.length) lastShots = captured;
     if (info.measureText !== undefined) lastMeasureText = info.measureText;
-    const references = (deps.referenceImages ?? []).slice(0, captured.length ? 3 : 4);
+    const canUseShots = deps.includeShotsInPlan !== false;
+    const references = (deps.referenceImages ?? []).slice(0, canUseShots && captured.length ? 3 : 4);
     const referenceThumbs = (deps.referenceThumbs ?? []).slice(0, references.length);
-    const includedShots = captured.slice(0, 4 - references.length);
+    const includedShots = canUseShots ? captured.slice(0, 4 - references.length) : [];
     return {
       text: stepPrompt({
         step: steps + 1,
         maxSteps,
         goal: deps.goal,
         originalGoal: deps.originalGoal,
+        instructions: deps.instructions,
         applyNote: info.applyNote,
         applyError: info.applyError,
         shots: includedShots,
@@ -444,7 +463,7 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
         measureText: info.measureText,
         toolNotes: info.toolNotes,
         criteria,
-        verifyText: info.verifyText,
+        verifyText: info.verifyText ?? lastVerifyText,
       }),
       images: [...references, ...includedShots.map((shot) => shot.dataUrl)],
       thumbs: [...referenceThumbs, ...includedShots.map((shot) => shot.thumb)],
@@ -455,12 +474,15 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
 
   /** 独立验收：生成模型说 done 之后也要过这一关，失败项回灌让它继续改 */
   const checkAcceptance = async (): Promise<{ pass: boolean; failures: string[]; evidence?: string }> => {
-    if (!deps.verify || !criteria.length) return { pass: true, failures: [] };
+    if (!deps.verify) return { pass: true, failures: [] };
+    if (!criteria.length) return { pass: false, failures: ['缺少验收清单，请根据当前有效需求补齐 criteria'] };
     try {
       const verdict = await deps.verify({
-        goal: deps.originalGoal?.trim() ? deps.originalGoal : deps.goal,
+        goal: acceptanceGoal(deps.goal, deps.originalGoal, deps.instructions),
         criteria,
         images: lastShots.map((shot) => shot.dataUrl),
+        imageLabels: lastShots.map((shot) => shot.label),
+        referenceImages: deps.referenceImages ?? [],
         measureText: lastMeasureText,
         step: steps,
       });
@@ -470,6 +492,23 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
       const message = error instanceof Error ? error.message : String(error);
       return { pass: false, failures: [`独立验收调用失败：${message}`] };
     }
+  };
+
+  const recordVerdict = (verdict: Awaited<ReturnType<typeof checkAcceptance>>) => {
+    failures = verdict.pass ? [] : verdict.failures;
+    if (verdict.pass) return;
+    verifyFailures += 1;
+    verifyIdle += 1;
+    const details = failures.length ? failures.join('；') : '证据不足或验收项未全部通过';
+    lastVerifyText = verdict.evidence ? `${details}（验收证据：${verdict.evidence}）` : details;
+  };
+
+  const finishAfterLastChange = async () => {
+    if (!deps.verify || unresolvedApplyFailure) return finish(unresolvedApplyFailure ? 'apply-failed' : 'max-steps');
+    const verdict = await checkAcceptance();
+    if (deps.stopped()) return finish('stopped');
+    recordVerdict(verdict);
+    return finish(verdict.pass ? 'done' : 'verify-failed');
   };
 
   for (;;) {
@@ -482,30 +521,41 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
     deps.onStage?.({ type: 'plan', step: steps, decision });
 
     const actions = extractActions(decision, Boolean(deps.measure), Boolean(deps.callTool));
-    if (actions.criteria.length) {
+    if (actions.criteria.length && !criteriaSet && (!criteria.length || steps === 1)) {
       criteria = withReferenceCriteria(actions.criteria, (deps.referenceImages?.length ?? 0) > 0);
-      verifyIdle = 0;
+      criteriaSet = true;
     }
 
     // 1) 服务端只读工具（查配方 / 查模板 / 查特征树）：结果原样回灌，帮助它下一步决策。
     //    它们无副作用，可与本轮其它工具共存；结果先攒着，最后随截图一起回传。
     const toolNoteParts: string[] = [];
     if (decision.notes) toolNoteParts.push(decision.notes);
-    for (const call of actions.serverCalls) {
-      if (!deps.callTool) continue;
-      try {
-        const text = await deps.callTool(call.name, call.args ?? {});
-        toolCalls += 1;
+    const callTool = deps.callTool;
+    if (callTool) {
+      const toolResults: Array<{ call: AgentToolCall; text: string; ok: boolean }> = [];
+      for (let index = 0; index < actions.serverCalls.length; index += 2) {
+        const batch = actions.serverCalls.slice(index, index + 2);
+        const results = await Promise.all(batch.map(async (call) => {
+          try {
+            const text = await callTool(call.name, call.args ?? {});
+            return { call, text, ok: true };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { call, text: message, ok: false };
+          }
+        }));
+        toolResults.push(...results);
+      }
+      for (const { call, text, ok } of toolResults) {
+        call.ok = ok;
         call.result = text;
-        call.ok = true;
-        toolNoteParts.push(`【${call.title ?? call.name}的结果】\n${text}`);
-        deps.onStage?.({ type: 'tool', step: steps, name: call.name, title: call.title ?? call.name, ok: true });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        call.ok = false;
-        call.result = message;
-        toolNoteParts.push(`【${call.title ?? call.name}执行失败】${message}`);
-        deps.onStage?.({ type: 'tool', step: steps, name: call.name, title: call.title ?? call.name, ok: false });
+        if (ok) toolCalls += 1;
+        toolNoteParts.push(ok
+          ? `【${call.title ?? call.name}的结果】\n${text}`
+          : `【${call.title ?? call.name}执行失败】${text}`);
+        deps.onStage?.({
+          type: 'tool', step: steps, name: call.name, title: call.title ?? call.name, ok,
+        });
       }
     }
     if (deps.stopped()) return finish('stopped');
@@ -517,9 +567,12 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
     let appliedThisStep = false;
     if (actions.ops.length) {
       try {
+        if (decision.warning) throw new Error(decision.warning);
         const result = await deps.apply(actions.ops);
         applyNote = result?.note ?? '';
         lastApplyNote = applyNote;
+        lastShots = [];
+        lastMeasureText = '';
         applied += 1;
         appliedThisStep = true;
         unresolvedApplyFailure = false;
@@ -537,7 +590,7 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
     const views = actions.views;
     const measures = actions.measures;
     const finishRequested = actions.finish;
-    if (actions.ops.length || views.length || measures.length) verifyIdle = 0;
+    if (appliedThisStep) verifyIdle = 0;
 
     if (unresolvedApplyFailure && !applyError && !views.length && !measures.length && !appliedThisStep) return finish('apply-failed');
 
@@ -556,12 +609,10 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
       if (!needsLook) {
         if (!finishRequested) return finish('no-action');
         const verdict = await checkAcceptance();
+        if (deps.stopped()) return finish('stopped');
+        recordVerdict(verdict);
         if (!verdict.pass) {
-          verifyFailures += 1;
-          verifyIdle += 1;
           if (verifyIdle >= verifyIdleLimit) return finish('verify-failed');
-          const failures = verdict.failures.length ? verdict.failures.join('；') : '证据不足或验收项未全部通过';
-          lastVerifyText = verdict.evidence ? `${failures}（验收证据：${verdict.evidence}）` : failures;
           reply = '';
           round = follow({ verifyText: lastVerifyText });
           continue;
@@ -569,7 +620,6 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
         verifyIdle = 0;
         return finish('done');
       }
-      if (steps >= maxSteps) return finish(verifyFailures ? 'verify-failed' : 'max-steps');
       const captured = await deps.inspect(FIRST_LOOK_VIEWS);
       deps.onStage?.({
         type: 'inspect',
@@ -587,6 +637,7 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
         shotList: captured,
         toolNotes,
       });
+      if (steps >= maxSteps) return finishAfterLastChange();
       continue;
     }
 
@@ -594,8 +645,9 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
     if (!views.length && !measures.length) {
       if (!applyError) {
         // 只调了只读工具（查资料）也是有效动作：结果已回灌，让它据此继续
-        if (toolNotes) {
-          round = follow({ toolNotes });
+        if (toolNotes || (deps.verify && (appliedThisStep || actions.criteria.length))) {
+          round = follow({ applyNote, toolNotes });
+          if (steps >= maxSteps && appliedThisStep) return finishAfterLastChange();
           continue;
         }
         // 只说不做：模型在文字里说「现在先量…/我再看看…」却没发任何工具调用。
@@ -611,14 +663,16 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
       }
       idle += 1;
       if (idle >= MAX_AGENT_IDLE) {
-        const recalled = await maybeRecall(deps, steps, toolNoteParts);
+        const recalled = recallAttempted ? '' : await maybeRecall(deps, steps);
         if (recalled) {
+          recallAttempted = true;
           recalls += 1;
           toolNotes = [toolNotes, recalled].filter(Boolean).join('\n\n');
           round = follow({ applyError, toolNotes });
           idle = 0;
           continue;
         }
+        recallAttempted = true;
         return finish('repeated');
       }
       round = follow({ applyError, toolNotes });
@@ -630,14 +684,16 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
     if (!actions.ops.length && signature === lastViews) {
       idle += 1;
       if (idle >= MAX_AGENT_IDLE) {
-        const recalled = await maybeRecall(deps, steps, toolNoteParts);
+        const recalled = recallAttempted ? '' : await maybeRecall(deps, steps);
         if (recalled) {
+          recallAttempted = true;
           recalls += 1;
           toolNotes = [toolNotes, recalled].filter(Boolean).join('\n\n');
           round = follow({ applyNote: applyNote || undefined, applyError: applyError || undefined, shotList: [], toolNotes });
           idle = 0;
           continue;
         }
+        recallAttempted = true;
         return finish('repeated');
       }
     } else {
@@ -665,6 +721,7 @@ export async function runAgentLoop(first: AgentRound, deps: AgentDeps): Promise<
       applyNote: applyNote || undefined, applyError: applyError || undefined,
       shotList: captured, measureText: measureText || undefined, toolNotes,
     });
+    if (steps >= maxSteps && (applied > 0 || finishRequested)) return finishAfterLastChange();
   }
 }
 

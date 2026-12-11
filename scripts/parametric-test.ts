@@ -276,10 +276,12 @@ console.log('\n公式约束（支架宽度 = 0.2）');
 
 console.log('\n模板库集成');
 {
-  const pavilion = SOLID_TEMPLATES.find((item) => item.id === 'pavilion-hex');
+  const pavilion = SOLID_TEMPLATES.find((item) => item.id === 'pavilion-oct');
   const bracket = SOLID_TEMPLATES.find((item) => item.id === 'bracket');
   const gear = SOLID_TEMPLATES.find((item) => item.id === 'gear');
   check('亭子模板是静态特征树', Boolean(pavilion) && !pavilion?.parametric);
+  check('旧六角亭仍可按 ID 读取，主列表使用八角亭', libraryFeatures('pavilion-hex').length > 10
+    && !SOLID_TEMPLATES.some((item) => item.id === 'pavilion-hex'));
   check('支架模板标记为参数化', Boolean(bracket?.parametric));
   check('齿轮模板仍是静态特征树', !gear?.parametric);
 

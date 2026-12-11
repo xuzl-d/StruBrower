@@ -14,10 +14,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const ENTRY = path.join(ROOT, 'scripts', 'lib', 'kernel-entry.ts');
 const OUT = path.join(ROOT, '.tmp', 'ai-kernel.mjs');
+const PREBUILT = new URL('./geometry-kernel.bundle.mjs', import.meta.url);
 
 let cached = null;
 
 async function buildKernel() {
+  const prebuilt = await fs.stat(PREBUILT).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (prebuilt?.isFile()) return import(PREBUILT.href);
   let esbuild;
   try {
     esbuild = await import('esbuild');

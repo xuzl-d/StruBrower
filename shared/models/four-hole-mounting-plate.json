@@ -1,0 +1,93 @@
+{
+  "id": "four-hole-mounting-plate",
+  "name": "四孔安装板",
+  "summary": "160 × 100 × 8 mm 安装板，四个直径 9 mm 的贯通孔，孔中心距 120 × 64 mm。适合测切孔和局部续改。",
+  "features": [
+    {
+      "id": "plate",
+      "label": "圆角板体",
+      "shape": {
+        "shape": "roundedBox",
+        "width": 0.16,
+        "depth": 0.1,
+        "height": 0.008,
+        "radius": 0.008,
+        "segments": 12
+      },
+      "material": {
+        "color": "#347090",
+        "roughness": 0.62,
+        "metalness": 0.38
+      },
+      "translate": [
+        0,
+        0,
+        0.004
+      ]
+    },
+    {
+      "id": "hole--1--1",
+      "label": "M8 螺栓通孔",
+      "shape": {
+        "shape": "cylinder",
+        "radius": 0.0045,
+        "height": 0.02,
+        "segments": 32
+      },
+      "translate": [
+        -0.06,
+        -0.032,
+        0.004
+      ],
+      "mode": "cut"
+    },
+    {
+      "id": "hole--1-1",
+      "label": "M8 螺栓通孔",
+      "shape": {
+        "shape": "cylinder",
+        "radius": 0.0045,
+        "height": 0.02,
+        "segments": 32
+      },
+      "translate": [
+        -0.06,
+        0.032,
+        0.004
+      ],
+      "mode": "cut"
+    },
+    {
+      "id": "hole-1--1",
+      "label": "M8 螺栓通孔",
+      "shape": {
+        "shape": "cylinder",
+        "radius": 0.0045,
+        "height": 0.02,
+        "segments": 32
+      },
+      "translate": [
+        0.06,
+        -0.032,
+        0.004
+      ],
+      "mode": "cut"
+    },
+    {
+      "id": "hole-1-1",
+      "label": "M8 螺栓通孔",
+      "shape": {
+        "shape": "cylinder",
+        "radius": 0.0045,
+        "height": 0.02,
+        "segments": 32
+      },
+      "translate": [
+        0.06,
+        0.032,
+        0.004
+      ],
+      "mode": "cut"
+    }
+  ]
+}

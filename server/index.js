@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import {
   canAdmin,
   canRead,
@@ -24,7 +25,9 @@ import { describeOpsBrief, compactConversation, maybeSummarize } from './ai/memo
 import { contextWindowOf, describeUsage, estimateTokens } from './ai/budget.js';
 import { createProvider, defaultReasoningEffort, resolveAiConfig, verifyAcceptance } from './ai/provider.js';
 import { planAssembly } from './ai/orchestrator.js';
-import { planWithRepair } from './ai/repair.js';
+import { dryRun, planWithRepair } from './ai/repair.js';
+import { loadGeometryKernel } from './ai/kernel.js';
+import { normalizeInspect } from './ai/inspect.js';
 import { generateTexture, resolveTextureOps, slimOpsForHistory } from './ai/textures.js';
 import { pythonStatus, runPythonTool, collectPythonToolResult } from './ai/python-runner.js';
 import { ImageInputError, listModels, normalizeImages, quickMainSupportsImages } from './ai/vision.js';
@@ -55,6 +58,7 @@ const STARTED_AT = new Date().toISOString();
 // 重接口限流：进程内计数；多实例需要换成共享计数（见 docs/MULTI_INSTANCE.md）
 const stepLimiter = createRateLimiter({ limit: Number(process.env.STRU_STEP_RATE_LIMIT ?? 6) });
 const aiLimiter = createRateLimiter({ limit: Number(process.env.STRU_AI_RATE_LIMIT ?? 30) });
+const draftLimiter = createRateLimiter({ limit: 60 });
 const DATA_DIR = process.env.STRU_DATA_DIR ?? path.join(ROOT, 'server', 'data');
 const DB_FILE = process.env.STRU_DB ?? path.join(DATA_DIR, 'strubrowser.db');
 const SECRET = loadSecret(path.join(DATA_DIR, 'secret'));
@@ -187,9 +191,17 @@ async function withPythonTool(planned, resolved, { document, onEvent, signal } =
       chars: image.dataUrl.length,
     })),
   ];
+  const problem = dryRun(document, outcome.ops);
+  if (problem && !planned.warning) planned.warning = `最终建模指令未通过校验：${problem}`;
   return {
     ...planned.result,
     ops: outcome.ops,
+    done: planned.warning ? false : planned.result?.done === true,
+    calls: planned.result?.calls?.map((call) => {
+      if (call.name !== 'apply_bim_ops') return call;
+      const { ops, ...args } = call.args ?? {};
+      return { ...call, args };
+    }),
     textures,
     pythonText: outcome.text,
     pythonReport: outcome.report,
@@ -521,7 +533,7 @@ function openConversation({ conversationId, projectId, userId, message, thumbs, 
 }
 
 /** AI 回复落库：带上 ops / 耗时 / 读图信息 / 上下文用量，历史里回看还能知道当时生成了什么 */
-function saveAssistantMessage(session, { reply, ops, summary, error, model, ms, repaired, warning, vision, inspect, context }) {
+function saveAssistantMessage(session, { reply, ops, summary, error, model, ms, repaired, warning, vision, inspect, context, criteria, draft, baseRev }) {
   if (!session) return null;
   return store.appendMessage({
     conversationId: session.id,
@@ -537,9 +549,57 @@ function saveAssistantMessage(session, { reply, ops, summary, error, model, ms, 
       ...(warning ? { warning } : {}),
       ...(vision ? { vision } : {}),
       ...(Array.isArray(inspect) && inspect.length ? { inspect } : {}),
+      ...(Array.isArray(criteria) && criteria.length ? { criteria } : {}),
+      ...(draft ? { draft: true } : {}),
+      ...(Number.isInteger(baseRev) ? { baseRev } : {}),
       ...(context ? { context } : {}),
     },
   });
+}
+
+const aiDrafts = new Map();
+const DRAFT_TTL = 30 * 60 * 1000;
+const DRAFT_BYTES = 96 * 1024 * 1024;
+
+function projectDraft(projectId, userId, body, stored) {
+  if (!body.draftId) return null;
+  const draft = aiDrafts.get(body.draftId);
+  if (!draft || draft.projectId !== projectId || draft.userId !== userId || Date.now() - draft.updatedAt > DRAFT_TTL) {
+    throw new HttpError(404, '建模草稿已过期，请从项目当前版本重新生成');
+  }
+  if (stored.rev !== draft.baseRev || draft.version !== body.draftVersion) {
+    throw new HttpError(409, '项目或草稿已更新，请从最新版本继续');
+  }
+  return draft;
+}
+
+function storeDraft(draft) {
+  aiDrafts.delete(draft.id);
+  for (const [id, current] of aiDrafts) {
+    if (Date.now() - current.updatedAt > DRAFT_TTL) aiDrafts.delete(id);
+  }
+  let bytes = [...aiDrafts.values()].reduce((sum, item) => sum + item.bytes, draft.bytes);
+  for (const [id, current] of aiDrafts) {
+    if (bytes <= DRAFT_BYTES && aiDrafts.size < 24) break;
+    aiDrafts.delete(id);
+    bytes -= current.bytes;
+  }
+  aiDrafts.set(draft.id, draft);
+}
+
+function geometryRecorder(draft) {
+  if (!draft) return undefined;
+  return (report) => {
+    draft.verified = false;
+    draft.evidenceVersion += 1;
+    draft.geometryQueries.push(report);
+    if (draft.geometryQueries.length > 6) draft.geometryQueries.shift();
+  };
+}
+
+function planningMessage(message, body) {
+  const task = typeof body.task === 'string' ? body.task.trim().slice(-16_000) : '';
+  return task ? `${message}\n\n${task}` : message;
 }
 
 /**
@@ -1439,8 +1499,10 @@ async function handleApi(ctx) {
     const message = applyAttachments(typed, attachments);
     const stored = store.getDocument(projectId);
     if (!stored) throw new HttpError(404, '项目文档不存在');
+    const draft = projectDraft(projectId, user.id, body, stored);
+    const document = draft?.document ?? stored.document;
     const context = buildProjectContext(
-      stored.document,
+      document,
       Array.isArray(body.selectedIds) ? body.selectedIds.slice(0, 200) : [],
     );
     // 会话上下文：命中会话就用库里存的摘要 + 未压缩消息，否则退回前端传的 history
@@ -1466,20 +1528,20 @@ async function handleApi(ctx) {
           ? (args) => planAssembly({
             ...args,
             config: aiConfig,
-            document: stored.document,
+            document,
             options: body.assembly,
           })
-          : (args) => aiProvider.plan(args),
-        message,
+          : (args) => aiProvider.plan({ ...args, recordGeometry: geometryRecorder(draft) }),
+        message: planningMessage(message, body),
         context,
         history,
         memory,
         images,
-        document: stored.document,
+        document,
       });
       // 把 material.map 里的 `ai:<提示词>` 换成真实图片（失败自动降级为内置纹理）
       const resolved = await resolveTextureOps(planned.result?.ops, aiConfig);
-      result = await withPythonTool(planned, resolved, { document: stored.document });
+      result = await withPythonTool(planned, resolved, { document });
       repaired = planned.repaired ?? 0;
       warning = planned.warning ?? '';
     } catch (error) {
@@ -1502,6 +1564,8 @@ async function handleApi(ctx) {
       ops: slimOpsForHistory(ops),
       summary,
       criteria: Array.isArray(result.criteria) ? result.criteria.slice(0, 8) : [],
+      draft: body.drafting === true || Boolean(draft),
+      baseRev: stored.rev,
       model: aiConfig.model,
       ms: Date.now() - planStarted,
       repaired,
@@ -1558,10 +1622,97 @@ async function handleApi(ctx) {
       conversationId: session?.id ?? null,
       messageId: saved?.id ?? null,
       userMessageId: session?.userMessageId ?? null,
+      baseRev: stored.rev,
     });
   }
 
-  // 独立验收：只给验收清单和证据，不给生成过程；与 /ai/plan 分开一次调用。
+  if ((match = pathname.match(/^\/api\/projects\/([^/]+)\/ai\/draft(?:\/(inspect|commit|discard))?$/)) && method === 'POST') {
+    const [, projectId, action] = match;
+    const user = requireUser(ctx);
+    requireProjectRole(projectId, user.id, 'write');
+    enforceLimit(draftLimiter, user, 'AI 草稿');
+    const body = await readJson(req, MAX_DOCUMENT_BYTES);
+    const stored = store.getDocument(projectId);
+    if (!stored) throw new HttpError(404, '项目文档不存在');
+    if (action === 'discard') {
+      const draft = aiDrafts.get(body.draftId);
+      if (draft?.projectId === projectId && draft.userId === user.id) aiDrafts.delete(draft.id);
+      return sendJson(res, 200, { ok: true });
+    }
+    const previous = projectDraft(projectId, user.id, body, stored);
+    if (action && !previous) throw new HttpError(400, '缺少草稿');
+    if (action === 'commit') {
+      if (!previous.verified) throw new HttpError(409, '当前草稿尚未通过验收');
+      const saved = store.saveDocument({
+        projectId, document: previous.document, userId: user.id, baseRev: previous.baseRev,
+      });
+      if (!saved?.rev || saved.conflict) throw new HttpError(409, '项目版本已变化，请重新生成草稿');
+      aiDrafts.delete(previous.id);
+      store.audit(projectId, user.id, 'ai.draft.commit', { rev: saved.rev, changes: previous.applied.length });
+      collab.broadcastDocument(projectId, saved.rev, previous.document, user.id);
+      return sendJson(res, 200, { rev: saved.rev, document: previous.document, applied: previous.applied });
+    }
+    const kernel = await loadGeometryKernel();
+    if (action === 'inspect') {
+      const views = normalizeInspect(body.views);
+      const focus = views.flatMap((view) => previous.document.elements
+        .filter((element) => view.focus && (element.id === view.focus || element.name === view.focus))
+        .map((element) => element.id));
+      const ids = previous.ids.length || focus.length
+        ? [...new Set([...previous.ids, ...focus])]
+        : previous.document.elements.slice(0, 30).map((element) => element.id);
+      const shots = kernel.captureDraftGeometry(previous.document, ids, views);
+      previous.shots = shots;
+      previous.verified = false;
+      previous.evidenceVersion += 1;
+      previous.updatedAt = Date.now();
+      return sendJson(res, 200, { shots });
+    }
+    if (typeof body.baseRev !== 'number' || body.baseRev !== stored.rev) {
+      throw new HttpError(409, '项目版本已变化，请重新生成草稿');
+    }
+    const current = previous?.document ?? stored.document;
+    let result;
+    try {
+      result = applyOps(current, body.ops);
+    } catch (error) {
+      if (error instanceof OpsError) throw new HttpError(400, error.message);
+      throw error;
+    }
+    const invalid = validateDocument(result.document);
+    if (invalid) throw new HttpError(400, invalid);
+    const bytes = Buffer.byteLength(JSON.stringify(result.document));
+    if (bytes > DRAFT_BYTES / 2) throw new HttpError(400, '项目文档超过 AI 草稿容量');
+    const oldElements = new Map(current.elements.map((element) => [element.id, element]));
+    const newIds = new Set(result.document.elements.map((element) => element.id));
+    const touched = result.document.elements.filter((element) => oldElements.get(element.id) !== element).map((element) => element.id);
+    const removed = current.elements.filter((element) => !newIds.has(element.id)).map((element) => element.id);
+    const ids = [...new Set([...(previous?.ids ?? []), ...touched, ...removed])];
+    if (ids.length > 64) throw new HttpError(400, '单个草稿最多直接修改 64 个构件');
+    let geometry;
+    try {
+      geometry = kernel.evaluateDraftGeometry(result.document, ids);
+    } catch (error) {
+      throw new HttpError(400, `草稿几何求值失败：${error.message}`);
+    }
+    if (store.getDocument(projectId)?.rev !== body.baseRev || (previous && aiDrafts.get(previous.id) !== previous)) {
+      throw new HttpError(409, '项目或草稿已更新，请从最新版本继续');
+    }
+    const draft = {
+      id: previous?.id ?? randomUUID(),
+      version: (previous?.version ?? 0) + 1, projectId, userId: user.id,
+      baseRev: body.baseRev, ids, bytes, document: result.document, geometry,
+      applied: [...(previous?.applied ?? []), ...result.applied],
+      geometryQueries: [], shots: [], evidenceVersion: 0, updatedAt: Date.now(),
+    };
+    storeDraft(draft);
+    return sendJson(res, 200, {
+      id: draft.id, version: draft.version, baseRev: draft.baseRev,
+      document: draft.document, applied: result.applied, geometry,
+    });
+  }
+
+  // 独立验收使用本版草稿保存的几何证据和截图。
   // 前端 agent 只有全部验收项都 pass 才接受 finish，避免「自己建自己夸」。
   if ((match = pathname.match(/^\/api\/projects\/([^/]+)\/ai\/verify$/)) && method === 'POST') {
     const projectId = match[1];
@@ -1576,12 +1727,40 @@ async function handleApi(ctx) {
       ? body.criteria.filter((item) => typeof item === 'string' && item.trim()).slice(0, 8).map((item) => item.trim().slice(0, 200))
       : [];
     if (!criteria.length) throw new HttpError(400, '验收缺少验收清单');
-    const images = parseImageBody(body);
+    const stored = store.getDocument(projectId);
+    if (!stored) throw new HttpError(404, '项目文档不存在');
+    const draft = projectDraft(projectId, user.id, body, stored);
+    if (draft) {
+      draft.verified = false;
+      draft.evidenceVersion += 1;
+    }
+    const evidenceVersion = draft?.evidenceVersion;
+    const referenceImages = parseImageBody({ images: body.referenceImages });
+    const clientImages = parseImageBody(body);
+    const images = draft && body.visual === false ? []
+      : draft ? draft.shots.map((shot) => ({ dataUrl: shot.dataUrl })) : clientImages;
+    const imageLabels = draft ? draft.shots.map((shot) => shot.label) : Array.isArray(body.imageLabels) ? body.imageLabels : [];
     const measureText = typeof body?.measureText === 'string' ? body.measureText.slice(0, 12000) : '';
     try {
-      const verdict = await verifyAcceptance(aiConfig, { goal, criteria, images, measureText });
+      const failures = draft?.geometryQueries.flatMap((report) => report.checks.flatMap((check) =>
+        check.pass ? [] : [`几何断言未通过：${JSON.stringify({ actual: report.results[check.index - 1], expected: check.expected })}`]));
+      if (failures?.length) return sendJson(res, 200, { pass: false, failures });
+      if (draft && aiConfig.provider === 'mock') {
+        return sendJson(res, 200, { pass: false, failures: ['Mock 模式只能演示建模流程，启用真实验收模型后可提交草稿'] });
+      }
+      const verdict = await verifyAcceptance(aiConfig, {
+        goal, criteria, images, referenceImages, imageLabels, measureText,
+        geometry: draft ? { version: draft.version, bounds: draft.geometry, changes: draft.applied, queries: draft.geometryQueries } : undefined,
+      });
+      if (draft && verdict.pass) {
+        if (aiDrafts.get(draft.id) !== draft || draft.evidenceVersion !== evidenceVersion || store.getDocument(projectId)?.rev !== draft.baseRev) {
+          throw new HttpError(409, '验收期间草稿或证据发生变化，请重新验收');
+        }
+        draft.verified = true;
+      }
       return sendJson(res, 200, verdict);
     } catch (error) {
+      if (error instanceof HttpError) throw error;
       const detail = error instanceof Error ? error.message : '验收调用失败';
       console.warn(`[ai] verify 失败 provider=${aiProvider.id} :: ${detail.slice(0, 400)}`);
       throw new HttpError(502, `独立验收失败：${detail}`);
@@ -1609,8 +1788,10 @@ async function handleApi(ctx) {
     const message = applyAttachments(typed, attachments);
     const stored = store.getDocument(projectId);
     if (!stored) throw new HttpError(404, '项目文档不存在');
+    const draft = projectDraft(projectId, user.id, body, stored);
+    const document = draft?.document ?? stored.document;
     const context = buildProjectContext(
-      stored.document,
+      document,
       Array.isArray(body.selectedIds) ? body.selectedIds.slice(0, 200) : [],
     );
     // 权限/归属校验必须在开 SSE 之前：抛错时还能返回正常 JSON 错误
@@ -1688,18 +1869,18 @@ async function handleApi(ctx) {
           ? (args) => planAssembly({
             ...args,
             config: aiConfig,
-            document: stored.document,
+            document,
             options: body.assembly,
             signal: cancel.signal,
             onEvent,
           })
-          : (args) => aiProvider.planStream({ ...args, signal: cancel.signal, onEvent }),
-        message,
+          : (args) => aiProvider.planStream({ ...args, signal: cancel.signal, onEvent, recordGeometry: geometryRecorder(draft) }),
+        message: planningMessage(message, body),
         context,
         history,
         memory,
         images,
-        document: stored.document,
+        document,
         // 修正轮也要把「在改什么」推给前端，否则用户会以为模型卡住重来了一次
         onEvent,
       });
@@ -1709,7 +1890,7 @@ async function handleApi(ctx) {
         onEvent,
       });
       const result = await withPythonTool(planned, resolved, {
-        document: stored.document,
+        document,
         onEvent,
         signal: cancel.signal,
       });
@@ -1724,6 +1905,9 @@ async function handleApi(ctx) {
       const saved = saveAssistantMessage(session, {
         reply: result.reply ?? '',
         ops: slimOpsForHistory(ops),
+        criteria: Array.isArray(result.criteria) ? result.criteria.slice(0, 8) : [],
+        draft: body.drafting === true || Boolean(draft),
+        baseRev: stored.rev,
         summary,
         model: aiConfig.model,
         ms: Date.now() - planStarted,
@@ -1783,6 +1967,7 @@ async function handleApi(ctx) {
         conversationId: session?.id ?? null,
         messageId: saved?.id ?? null,
         userMessageId: session?.userMessageId ?? null,
+        baseRev: stored.rev,
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'AI 调用失败';
@@ -1824,8 +2009,10 @@ async function handleApi(ctx) {
       projectId,
       document: result.document,
       userId: user.id,
-      force: true,
+      baseRev: body.baseRev,
+      force: body.baseRev === undefined,
     });
+    if (saved?.conflict) throw new HttpError(409, '项目版本已变化，请重新生成指令');
     if (!saved || !saved.rev) throw new HttpError(400, saved?.error ?? '保存失败');
     store.audit(projectId, user.id, 'ai.apply', { rev: saved.rev, summary: summarizeOps(body.ops) });
     collab.broadcastDocument(projectId, saved.rev, result.document, user.id);
@@ -1849,8 +2036,10 @@ async function handleApi(ctx) {
     const args = body.args && typeof body.args === 'object' ? body.args : {};
     const stored = store.getDocument(projectId);
     if (!stored) throw new HttpError(404, '项目文档不存在');
-    const context = buildProjectContext(stored.document, []);
-    const result = await runServerTool(name, args, { context, document: stored.document });
+    const draft = projectDraft(projectId, user.id, body, stored);
+    const document = draft?.document ?? stored.document;
+    const context = buildProjectContext(document, []);
+    const result = await runServerTool(name, args, { context, document, recordGeometry: geometryRecorder(draft) });
     if (!result) throw new HttpError(400, `未知或不可在此执行的工具：${name}`);
     store.audit(projectId, user.id, 'ai.tool', { name, ok: result.ok });
     return sendJson(res, 200, result);

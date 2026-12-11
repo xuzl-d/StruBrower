@@ -109,6 +109,8 @@ function check(name, ok, detail) {
     content: '{"reply":"json 兜底","tool_calls":[{"name":"finish","arguments":{"note":"好了"}}]}',
   });
   check('纯 JSON envelope 解析', envelope.calls.length === 1 && envelope.calls[0].name === 'finish' && envelope.done === true);
+  const malformed = parseToolArguments({ tool_calls: [{ function: { name: 'finish', arguments: '{"note":' } }] });
+  check('截断的 finish 参数不能宣布完成', !malformed?.done);
 
   check('纯文本当作回复', parseToolArguments({ content: '你好' })?.reply === '你好');
 }
@@ -197,10 +199,48 @@ function check(name, ok, detail) {
   check('工具结果回灌给模型', calls[1]?.includes('crawler-crane'), calls[1]);
   check('统计了工具调用次数', run.toolCalls === 1, run);
 
+  const toolRounds = [];
+  let activeTools = 0;
+  let maxActiveTools = 0;
+  let releaseBatch = () => {};
+  const batchGate = new Promise((resolve) => { releaseBatch = resolve; });
+  const parallelRun = await runAgentLoop(first, {
+    goal: '并发查资料',
+    plan: async (round) => {
+      toolRounds.push(round.text);
+      return toolRounds.length === 1
+        ? { calls: [
+          { name: 'search_recipes', args: { query: 'a' }, side: 'server' },
+          { name: 'describe_model', args: { id: 'b' }, side: 'server' },
+          { name: 'inspect_tree', args: { target: 'c' }, side: 'server' },
+        ] }
+        : { done: true };
+    },
+    apply: async () => ({ note: '' }),
+    inspect: async () => [],
+    callTool: async (name) => {
+      activeTools += 1;
+      maxActiveTools = Math.max(maxActiveTools, activeTools);
+      if (activeTools === 2) releaseBatch();
+      await Promise.race([
+        batchGate,
+        new Promise((resolve) => setTimeout(resolve, 30)),
+      ]);
+      activeTools -= 1;
+      return name;
+    },
+    stopped: () => false,
+  });
+  check('服务端工具并发上限为2且结果全部回灌',
+    parallelRun.reason === 'done'
+    && maxActiveTools === 2
+    && ['search_recipes', 'describe_model', 'inspect_tree'].every((name) => toolRounds[1]?.includes(name)),
+    { parallelRun, maxActiveTools, prompt: toolRounds[1] });
+
   // 打转时召回换策略：先重复空看两次，召回后给一次带配方的新视角
   let step = 0;
   const front = { view: 'front', label: '前视' };
-  let recalled = false;
+  let recallCount = 0;
   const loop = await runAgentLoop(first, {
     goal: '画坦克履带',
     plan: async () => {
@@ -209,11 +249,11 @@ function check(name, ok, detail) {
     },
     apply: async () => ({ note: '' }),
     inspect: async () => [{ label: '前视', dataUrl: 'x', thumb: 't' }],
-    recall: async () => { recalled = true; return '召回配方：履带是闭合 sweep 环，用 crawler-crane 模板。'; },
+    recall: async () => { recallCount += 1; return '召回配方：履带是闭合 sweep 环，用 crawler-crane 模板。'; },
     stopped: () => false,
     maxSteps: 6,
   });
-  check('打转触发了召回', recalled && loop.recalls >= 1, { recalled, recalls: loop.recalls });
+  check('打转只召回一次，不重复请求知识', recallCount === 1 && loop.recalls === 1, { recallCount, recalls: loop.recalls });
 }
 
 // ── 6. plan / planStream 的 document 作用域回归 ─────────────────────────

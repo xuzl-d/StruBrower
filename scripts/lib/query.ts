@@ -41,6 +41,7 @@ export interface QueryRequest {
   maxHits?: number;
   a?: string;
   b?: string;
+  otherTarget?: string;
 }
 
 export interface QueryHit {
@@ -57,6 +58,7 @@ interface PartGeometries {
 }
 
 export interface QueryModel {
+  id: string;
   name: string;
   parts: PartGeometries[];
   whole: BufferGeometry;
@@ -150,16 +152,13 @@ export function loadQueryModels(input: unknown): { project: ProjectDocument; mod
   const project = createProject({ name: '几何查询' }) as ProjectDocument;
   const result = applyOps(project, toOps(input) as Array<Record<string, unknown>>) as { document: ProjectDocument };
   const applied = result.document;
-  const solids = applied.elements.filter(isSolid);
-  if (!solids.length) fail('这份输入里没有造型构件（addSolid 特征树）');
+  return { project: applied, models: queryModels(applied, applied.elements.filter(isSolid)) };
+}
 
-  const models: QueryModel[] = solids.map((element) => {
+function queryModels(document: ProjectDocument, elements: BimElement[]): QueryModel[] {
+  return elements.map((element) => {
     const features = featuresOf(element);
-    const worldMatrix = matrixOf(applied, element);
-    const labelOf = new Map<string, string>();
-    for (const feature of features) {
-      if (feature.id) labelOf.set(feature.id, String(feature.label ?? feature.shape?.shape ?? feature.id));
-    }
+    const worldMatrix = matrixOf(document, element);
     const grouped = new Map<string, BufferGeometry[]>();
     for (const part of buildSolidParts(features)) {
       const list = grouped.get(part.id) ?? [];
@@ -173,6 +172,7 @@ export function loadQueryModels(input: unknown): { project: ProjectDocument; mod
     })).filter((part) => part.geometries.length > 0);
     const whole = buildSolidModel(features).geometry;
     return {
+      id: element.id,
       name: element.name,
       parts,
       whole,
@@ -183,7 +183,6 @@ export function loadQueryModels(input: unknown): { project: ProjectDocument; mod
       },
     };
   });
-  return { project: applied, models };
 }
 
 function transformed(geometry: BufferGeometry, frame: Frame, matrix: Matrix4): BufferGeometry {
@@ -198,7 +197,7 @@ function resolveModel(models: QueryModel[], target?: string): QueryModel {
     if (models.length === 1) return models[0]!;
     fail(`有 ${models.length} 个造型构件，请用 target 指定：${models.map((item) => item.name).join('、')}`);
   }
-  const exact = models.filter((item) => item.name === target);
+  const exact = models.filter((item) => item.id === target || item.name === target);
   if (exact.length === 1) return exact[0]!;
   const partial = models.filter((item) => item.name.includes(target));
   if (partial.length === 1) return partial[0]!;
@@ -224,12 +223,12 @@ function geometriesOf(model: QueryModel, frame: Frame, ref?: string): Array<{ la
   return parts.flatMap((part) => part.geometries.map((geometry) => ({
     label: part.label || part.id,
     geometry: transformed(geometry, frame, model.worldMatrix),
-    owned: frame === 'root',
+    owned: frame === 'world',
   })));
 }
 
 function disposeGeometries(items: Array<{ geometry: BufferGeometry; owned: boolean }>): void {
-  items.forEach((item) => { if (!item.owned) item.geometry.dispose(); });
+  items.forEach((item) => { if (item.owned) item.geometry.dispose(); });
 }
 
 function boxOf(geometries: BufferGeometry[]): Box3 {
@@ -438,10 +437,31 @@ function runOne(models: QueryModel[], request: QueryRequest): Record<string, unk
     const items = model.parts.map((part) => {
       const geoms = part.geometries.map((geometry) => transformed(geometry, frame, model.worldMatrix));
       const box = boxOf(geoms);
-      disposeGeometries(geoms.map((geometry) => ({ geometry, owned: frame === 'root' })));
+      disposeGeometries(geoms.map((geometry) => ({ geometry, owned: frame === 'world' })));
       return { id: part.id, label: part.label, ...boxText(box) };
     });
     return { type: 'parts', frame, target: model.name, parts: items };
+  }
+
+  if (request.type === 'gap') {
+    if (!request.otherTarget && (!request.a || !request.b)) fail('同一构件的 gap 需要 a、b 两个特征');
+    if (request.otherTarget && frame !== 'world') fail('跨构件 gap 必须使用 world 坐标');
+    const other = request.otherTarget ? resolveModel(models, request.otherTarget) : model;
+    const first = geometriesOf(model, frame, request.a);
+    try {
+      const second = geometriesOf(other, frame, request.b);
+      try {
+        return {
+          type: 'gap', frame, target: model.name, a: request.a, b: request.b,
+          ...(request.otherTarget ? { otherTarget: other.name } : {}),
+          ...describeGap(first.map((item) => item.geometry), second.map((item) => item.geometry)),
+        };
+      } finally {
+        disposeGeometries(second);
+      }
+    } finally {
+      disposeGeometries(first);
+    }
   }
 
   const items = geometriesOf(model, frame, request.part);
@@ -479,21 +499,6 @@ function runOne(models: QueryModel[], request: QueryRequest): Record<string, unk
       };
     }
 
-    if (request.type === 'gap') {
-      if (!request.a || !request.b) fail('gap 需要 a、b 两个零件名或特征 id');
-      const first = geometriesOf(model, frame, request.a);
-      const second = geometriesOf(model, frame, request.b);
-      try {
-        return {
-          type: 'gap', frame, target: model.name, a: request.a, b: request.b,
-          ...describeGap(first.map((item) => item.geometry), second.map((item) => item.geometry)),
-        };
-      } finally {
-        disposeGeometries(first);
-        disposeGeometries(second);
-      }
-    }
-
     fail(`未知查询类型「${String(request.type)}」`);
   } finally {
     disposeGeometries(items);
@@ -503,9 +508,23 @@ function runOne(models: QueryModel[], request: QueryRequest): Record<string, unk
 /** 批量查询：单条失败不影响其它条，返回结构化结果（可直接 JSON 化给 Agent） */
 export function runQueries(input: unknown, requests: QueryRequest[]): Record<string, unknown> {
   const { models } = loadQueryModels(input);
+  return queryResults(models, requests);
+}
+
+export function runDocumentQueries(document: ProjectDocument, requests: QueryRequest[]): Record<string, unknown> {
+  const solids = document.elements.filter(isSolid);
+  const names = new Set(requests.flatMap(({ target, otherTarget }) => [target, otherTarget]).filter(Boolean));
+  const elements = solids.length === 1
+    ? solids
+    : solids.filter((element) => names.has(element.id) || names.has(element.name));
+  return queryResults(queryModels(document, elements), requests, solids.length > 1);
+}
+
+function queryResults(models: QueryModel[], requests: QueryRequest[], requireTarget = false): Record<string, unknown> {
   try {
     const results = requests.map((request, index) => {
       try {
+        if (requireTarget && !request.target) fail('当前文档有多个造型构件，请指定 target ID');
         return { index: index + 1, ok: true, ...runOne(models, request) };
       } catch (error) {
         return { index: index + 1, ok: false, error: error instanceof Error ? error.message : String(error) };

@@ -391,15 +391,17 @@ check('默认步数上限足够收敛', MAX_AGENT_STEPS >= 8, MAX_AGENT_STEPS);
 }
 
 {
+  let inspected = 0;
   const run = await runAgentLoop(first, {
     goal: '照图建模',
     plan: async () => ({ ops: [{ op: 'addSolid' }], done: true }),
     apply: async () => ({ note: '已应用' }),
-    inspect: async () => [shot('前视')],
+    inspect: async () => { inspected += 1; return [shot('前视')]; },
     stopped: () => false,
     maxSteps: 1,
   });
-  check('最后一步修改后未复核不能误报完成', run.reason === 'max-steps', run);
+  check('最后一步修改仍补拍复核但不超步数', run.reason === 'max-steps'
+    && inspected === 1 && run.steps === 1, { run, inspected });
 }
 
 // ── 11. 阶段回调：前端进度文案靠它 ────────────────────────────
@@ -423,18 +425,20 @@ check('默认步数上限足够收敛', MAX_AGENT_STEPS >= 8, MAX_AGENT_STEPS);
   check('带上第几步 / 共几步', text.includes('第 3/5 步'), text);
   check('列出视角序号与名字', text.includes('1. 前视') && text.includes('2. 右视'));
   check('复述原始需求', text.includes('做一个 20cm 的螺丝刀'));
-  check('要求自己判断而不是反问', text.includes('不要反问用户'));
+  check('只在缺少决定性信息时提问', text.includes('只在缺少决定性信息时'));
   check('优先处理轮廓、比例与连接', text.includes('整体轮廓、比例与位置、连接与间隙'));
   check('没有测量结果不得声称测量', text.includes('不要声称已经测量'));
   const withMeasure = stepPrompt({ step: 2, maxSteps: 5, goal: 'x', shots: [], measureText: '[几何测量结果] 示例' });
   check('测量结果文字被带进提示', withMeasure.includes('[几何测量结果] 示例'), withMeasure);
-  // 追问不能顶替需求原话：锚点始终是第一条真实需求
+  // 简单续改保留任务，明确的变更更新冲突的旧要求。
   const followUp = stepPrompt({
     step: 4, maxSteps: 12, goal: '继续', originalGoal: '创建一个落地式电风扇',
     shots: [], criteria: ['前后护网是弧形罩'],
   });
-  check('追问时复述的是需求锚点而非「继续」', followUp.includes('需求原话始终是：「创建一个落地式电风扇」'), followUp);
-  check('追问被明确标成继续指令', followUp.includes('这是让我继续改的指令，不是新需求'), followUp);
+  check('追问时复述有效需求', followUp.includes('当前有效需求') && followUp.includes('创建一个落地式电风扇'), followUp);
+  check('明确的变更按最新要求验收', stepPrompt({
+    step: 2, maxSteps: 5, goal: '改成六孔', originalGoal: '做四孔支架', shots: [],
+  }).includes('后提出的明确改动覆盖冲突的旧要求'));
   check('追问时仍带验收清单', followUp.includes('前后护网是弧形罩'), followUp);
   const plain = stepPrompt({ step: 1, maxSteps: 12, goal: '做一个螺丝刀', shots: [] });
   check('无锚点时回退到当前需求', plain.includes('做一个螺丝刀') && !plain.includes('继续改的指令'), plain);
@@ -654,6 +658,37 @@ check('默认步数上限足够收敛', MAX_AGENT_STEPS >= 8, MAX_AGENT_STEPS);
 
 // ── 17. 独立验收：驳回后继续改，反复驳回则明确停下 ──────────────
 {
+  const { plan } = scripted([{ done: true }, { done: true }]);
+  let verifications = 0;
+  const incomplete = await runAgentLoop(first, {
+    goal: '制作安装板',
+    plan,
+    apply: async () => ({ note: '已应用' }),
+    inspect: async () => [],
+    verify: async () => { verifications += 1; return { pass: true, failures: [] }; },
+    stopped: () => false,
+  });
+  check('缺少验收清单不能收工', incomplete.reason === 'verify-failed' && verifications === 0
+    && incomplete.failures.some((item) => item.includes('缺少验收清单')), incomplete);
+}
+{
+  const final = await runAgentLoop(first, {
+    goal: '把四孔改成六孔', originalGoal: '四孔安装板',
+    maxSteps: 1,
+    referenceImages: ['reference'],
+    plan: async () => ({ ops: [{ op: 'addFeature' }], criteria: ['六孔贯通'] }),
+    apply: async () => ({ note: '草稿 v2' }),
+    inspect: async () => [shot('当前草稿')],
+    verify: async ({ goal, images, imageLabels, referenceImages }) => {
+      check('末轮验收收到新要求与参考图', goal.includes('改成六孔') && referenceImages[0] === 'reference');
+      check('末轮验收收到本版截图', images.length === 1 && imageLabels[0] === '当前草稿');
+      return { pass: true, failures: [] };
+    },
+    stopped: () => false,
+  });
+  check('最后一次修改有独立验收机会', final.reason === 'done' && final.steps === 1, final);
+}
+{
   const criteria = ['护网是带弧度的罩子'];
   const { plan, calls } = scripted([
     { reply: '建好了', ops: [{ op: 'addSolid' }], criteria },
@@ -692,6 +727,35 @@ check('默认步数上限足够收敛', MAX_AGENT_STEPS >= 8, MAX_AGENT_STEPS);
     stopped: () => false,
   });
   check('独立验收通过后才 done', run.reason === 'done' && verified === 1 && run.verifyFailures === 0, run);
+}
+
+{
+  const { plan } = scripted([
+    { ops: [{ op: 'addSolid' }], inspect: [front], measure: [{ type: 'bounds' }] },
+    { ops: [{ op: 'editFeature' }], measure: [{ type: 'bounds' }] },
+    { done: true },
+  ]);
+  let measureCount = 0;
+  let verifiedImages: string[] = [];
+  let verifiedMeasure = '';
+  const run = await runAgentLoop(first, {
+    goal: '修改后按验收项核对',
+    initialCriteria: ['外形满足要求'],
+    plan,
+    apply: async () => ({ note: '已修改' }),
+    inspect: async () => [shot('旧模型截图')],
+    measure: async () => (++measureCount === 1 ? '旧测量结果' : '最新测量结果'),
+    verify: async ({ images, measureText }) => {
+      verifiedImages = images;
+      verifiedMeasure = measureText ?? '';
+      return { pass: true, failures: [] };
+    },
+    stopped: () => false,
+  });
+  check('修改后验收不复用旧截图或旧测量', run.reason === 'done'
+    && verifiedImages.length === 0
+    && verifiedMeasure === '最新测量结果',
+  { run, verifiedImages, verifiedMeasure });
 }
 
 // ── 只说不做：文字里说要量、却没工具调用，必须回灌逼出真调用 ──────────

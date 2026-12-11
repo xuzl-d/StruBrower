@@ -35,6 +35,7 @@ export interface LibraryEntry {
 
 export const MODEL_DOCUMENTS: ModelDocument[];
 export const LIBRARY_MODELS: LibraryEntry[];
+export const AI_SCENE_IDS: string[];
 
 export function modelDocument(id: string | undefined | null): ModelDocument | null;
 export function isLibraryModel(id: string | undefined | null): boolean;

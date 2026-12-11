@@ -37,13 +37,31 @@ import bracket from './models/bracket.json' with { type: 'json' };
 import crawlerCrane from './models/crawler-crane.json' with { type: 'json' };
 import tankTracked from './models/tank-tracked.json' with { type: 'json' };
 import football from './models/football.json' with { type: 'json' };
+import stoneArchBridge from './models/stone-arch-bridge.json' with { type: 'json' };
+import fourHolePlate from './models/four-hole-mounting-plate.json' with { type: 'json' };
+import flangedElbow from './models/flanged-pipe-elbow.json' with { type: 'json' };
+import cagedDeskFan from './models/caged-desk-fan.json' with { type: 'json' };
+import gardenGreenhouse from './models/garden-greenhouse.json' with { type: 'json' };
+import articulatedLamp from './models/articulated-desk-lamp.json' with { type: 'json' };
+import slattedBench from './models/slatted-park-bench.json' with { type: 'json' };
 import { evaluateFormula } from './formula.js';
 import { writeDimension } from './dimensions.js';
 
 const clamp = (value, min, max) => Math.min(Math.max(Number.isFinite(value) ? value : min, min), max);
 
 /** 库里的顺序 = 界面上的顺序（先建筑/复杂件，再零件） */
-const RAW_DOCUMENTS = [pavilionHex, pavilionOct, aircraftA350, crawlerCrane, tankTracked, quadcopter, screwdriver, gear, vase, blueWhiteVase, football, pipe, bracket];
+export const AI_SCENE_IDS = [
+  stoneArchBridge.id, pavilionOct.id, football.id, blueWhiteVase.id,
+  fourHolePlate.id, flangedElbow.id, cagedDeskFan.id, gardenGreenhouse.id,
+  articulatedLamp.id, slattedBench.id,
+];
+
+const RAW_DOCUMENTS = [
+  pavilionHex, pavilionOct, aircraftA350, crawlerCrane, tankTracked, quadcopter,
+  screwdriver, gear, vase, blueWhiteVase, football, pipe, bracket,
+  stoneArchBridge, fourHolePlate,
+  flangedElbow, cagedDeskFan, gardenGreenhouse, articulatedLamp, slattedBench,
+];
 
 function deepFreeze(value) {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
@@ -82,12 +100,19 @@ const DOCUMENTS = RAW_DOCUMENTS.map((doc) => {
 });
 
 const BY_ID = new Map(DOCUMENTS.map((doc) => [doc.id, doc]));
+const ALIASES = new Map([
+  ['garden-pavilion-oct', pavilionOct.id],
+  ['training-football', football.id],
+  ['blue-white-lotus-vase', blueWhiteVase.id],
+]);
+// 旧文档仍可按 ID 加载，同题材的主列表只展示代表作。
+const LEGACY_VARIANTS = new Set([pavilionHex.id, vase.id]);
 
 /** 全部模型文档（只读；要改请深拷贝，见 libraryFeatures） */
 export const MODEL_DOCUMENTS = DOCUMENTS;
 
 /** 界面上直接用的清单：元信息 + 参数表，不含特征树（别把几十 KB 塞进 React state） */
-export const LIBRARY_MODELS = DOCUMENTS.map((doc) => ({
+export const LIBRARY_MODELS = DOCUMENTS.filter((doc) => !LEGACY_VARIANTS.has(doc.id)).map((doc) => ({
   id: doc.id,
   name: doc.name,
   summary: typeof doc.summary === 'string' ? doc.summary : '',
@@ -97,11 +122,12 @@ export const LIBRARY_MODELS = DOCUMENTS.map((doc) => ({
 
 /** @returns {any|null} */
 export function modelDocument(id) {
-  return BY_ID.get(String(id ?? '')) ?? null;
+  const key = String(id ?? '');
+  return BY_ID.get(ALIASES.get(key) ?? key) ?? null;
 }
 
 export function isLibraryModel(id) {
-  return BY_ID.has(String(id ?? ''));
+  return modelDocument(id) !== null;
 }
 
 export function libraryModelIds() {

@@ -12,6 +12,8 @@
  */
 import { searchKnowledge, formatKnowledge } from './knowledge.js';
 import { modelDocument, modelParamSpecs, libraryModelIds } from '../../shared/library.js';
+import { loadGeometryKernel } from './kernel.js';
+import { normalizeDescribe } from './describe.js';
 import { runPythonTool } from './python-runner.js';
 import { normalizePython } from './python.js';
 
@@ -150,14 +152,25 @@ const REGISTRY = [
     name: 'inspect_tree',
     title: '检查特征树',
     side: SERVER_SIDE,
-    description: '列出当前项目里某个构件的完整特征树（序号/id/名称/形状/变换/材质），确认要改的特征到底在哪一层。target 省略时列出所有造型构件。用于改之前核对目标，避免改错构件或特征。',
+    description: '按构件和特征 ID 查原始参数、变换、阵列与材质。type=feature 取完整单特征；type=element 用 from/count 分页；type=search 按关键词定位。仅给 target 时返回构件特征目录。',
     schema: {
       type: 'object',
       properties: {
         target: { type: 'string', description: '构件名或 id；省略则列出所有造型构件' },
+        type: { type: 'string', enum: ['element', 'feature', 'search'] },
+        feature: { type: 'string', description: '特征 ID 或序号；子特征可先查询所在 group' },
+        from: { type: 'integer', minimum: 1 },
+        count: { type: 'integer', minimum: 1, maximum: 24 },
+        query: { type: 'string' },
       },
     },
     run: async ({ args, context, document }) => {
+      if (args?.type || args?.feature || args?.from !== undefined || args?.count !== undefined) {
+        const requests = normalizeDescribe([{ ...args, type: args.type ?? (args.feature ? 'feature' : 'element') }]);
+        if (!requests.length || !document) throw new Error('需要有效的特征树查询及当前文档');
+        const { runDescribe } = await loadGeometryKernel();
+        return runDescribe(document, requests);
+      }
       const target = String(args?.target ?? '').trim();
       const source = document?.elements ?? context?.elements ?? [];
       const solids = source.filter((element) => element?.primitive?.kind === 'solid' || element?.solid);
@@ -182,6 +195,79 @@ const REGISTRY = [
       return text.length > MAX_INSPECT_CHARS
         ? `${text.slice(0, MAX_INSPECT_CHARS)}\n…（特征树过长已截断；完整特征见上下文 elements，可用 inspect_tree 指定单个构件再看）`
         : text;
+    },
+  },
+  {
+    name: 'geometry_query',
+    title: '查询几何数值',
+    side: SERVER_SIDE,
+    description: '查询当前草稿的实际几何，并返回 JSON。先提交建模变更，下一轮单独查询。长度以米计。bounds 可用 size+tolerance 比对尺寸，ray 可用 hit 检查通孔，gap 可用 minGap/maxGap 核对间距。采样间距是近似值。',
+    schema: {
+      type: 'object',
+      properties: {
+        requests: {
+          type: 'array', maxItems: 6,
+          items: {
+            type: 'object', required: ['type'],
+            properties: {
+              type: { type: 'string', enum: ['bounds', 'parts', 'ray', 'gap'] },
+              target: { type: 'string', description: '造型构件的 ID，只有一个造型时可省略' },
+              part: { type: 'string', description: '特征 ID，省略则查询整个布尔实体' },
+              frame: { type: 'string', enum: ['world', 'root'] },
+              origin: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              direction: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              a: { type: 'string' },
+              b: { type: 'string' },
+              otherTarget: { type: 'string', description: '跨构件 gap 的第二个造型构件 ID，使用 world' },
+              size: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              tolerance: { type: 'number', minimum: 0 },
+              hit: { type: 'boolean' },
+              minGap: { type: 'number', minimum: 0 },
+              maxGap: { type: 'number', minimum: 0 },
+            },
+          },
+        },
+      },
+      required: ['requests'],
+    },
+    run: async ({ args, document, recordGeometry }) => {
+      const requests = Array.isArray(args?.requests) ? args.requests.slice(0, 6) : [];
+      if (!document || !requests.length || requests.some((request) =>
+        !['bounds', 'parts', 'ray', 'gap'].includes(request?.type)
+        || ['target', 'otherTarget', 'part', 'a', 'b'].some((key) =>
+          request[key] !== undefined && (typeof request[key] !== 'string' || request[key].length > 100)))) {
+        throw new Error('需要 1 到 6 条有效的几何查询');
+      }
+      const { runDocumentQueries } = await loadGeometryKernel();
+      const report = runDocumentQueries(document, requests);
+      const checks = [];
+      for (const [index, request] of requests.entries()) {
+        const result = report.results[index];
+        const required = request.size !== undefined || request.hit !== undefined
+          || request.minGap !== undefined || request.maxGap !== undefined;
+        if (!required) continue;
+        const values = { size: request.size, tolerance: request.tolerance, hit: request.hit, minGap: request.minGap, maxGap: request.maxGap };
+        const inRange = (value, fallback) => value === undefined || (Number.isFinite(value) && value >= fallback);
+        let pass = false;
+        if (result.ok && request.type === 'bounds' && Array.isArray(request.size) && request.size.length === 3
+          && Number.isFinite(request.tolerance) && request.tolerance >= 0 && !result.size?.some((value, axis) =>
+            !Number.isFinite(request.size[axis]) || Math.abs(value - request.size[axis]) > request.tolerance)) {
+          pass = Array.isArray(result.size);
+        } else if (result.ok && request.type === 'ray' && typeof request.hit === 'boolean') {
+          pass = Boolean(result.hits?.length) === request.hit;
+        } else if (result.ok && request.type === 'gap' && Number.isFinite(result.distance)
+          && (request.minGap !== undefined || request.maxGap !== undefined)
+          && inRange(request.minGap, 0) && inRange(request.maxGap, 0)) {
+          pass = result.distance >= (request.minGap ?? 0) && result.distance <= (request.maxGap ?? Infinity)
+            && result.relation !== 'intersect';
+        }
+        checks.push({ index: index + 1, pass, expected: values });
+      }
+      const output = { ...report, checks };
+      const rendered = JSON.stringify(output);
+      if (rendered.length > 12_000) throw new Error('查询结果过长，请减少请求或单独查询特征');
+      recordGeometry?.(output);
+      return rendered;
     },
   },
   {

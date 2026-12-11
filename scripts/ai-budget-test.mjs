@@ -243,15 +243,10 @@ console.log('buildPrompt 端到端');
   });
   check('窗口收紧后历史被丢', tight.usage.historyDropped > 0, tight.usage.historyDropped);
   check('窗口收紧后上下文被裁剪', tight.usage.omittedElements > 0 || tight.usage.omittedFeatures > 0, tight.usage);
-  // 系统提示词（工具契约 + 自检配方）是固定开销，约 15.7k tokens，无法再压缩；
-  // 小窗口下能压缩的是项目上下文与历史，前两项已覆盖。这里验证「除固定系统提示外
-  // 的可变部分被压到预算内」，而不是拿总量去比一个已经小于固定开销的硬阈值。
   const fixedTokens = tight.usage.breakdown.system + tight.usage.breakdown.message
     + tight.usage.breakdown.images;
   const variableTokens = tight.usage.tokens - fixedTokens;
-  // 分配器在小窗口下会保底 1200 tokens，project+history 实际可能略超保底值（几百 tokens 抖动），
-  // 这里验证可变部分被压到远低于原始项目规模即可（原 context 有 20 构件 × 30 特征）。
-  check('收紧后可变部分被压到保底量级', variableTokens < 2400,
+  check('短提示给实际项目留出预算', variableTokens <= tight.usage.budget && tight.usage.breakdown.system < 6500,
     { total: tight.usage.tokens, fixed: fixedTokens, variable: variableTokens, budget: tight.usage.budget });
 
   const withImages = buildPrompt({

@@ -431,6 +431,8 @@ export interface AiStoredMessage {
   internal?: boolean;
   /** 自检闭环形成的验收清单：继续修改时接着用，别让硬标准清零 */
   criteria?: string[];
+  draft?: boolean;
+  baseRev?: number;
 }
 
 export interface AiConversation {
@@ -509,6 +511,7 @@ export interface AiVerifyResult {
   pass: boolean;
   failures: string[];
   evidence?: string;
+  checks?: Array<{ criterion: string; status: 'pass' | 'fail' | 'insufficient'; evidence: string }>;
 }
 
 /**
@@ -642,7 +645,7 @@ export interface AiPlan {
   done?: boolean;
   /** AI 从用户原话拆出的验收清单；后续每轮逐项核对，未全过不得 finish */
   criteria?: string[];
-  /** 注册表驱动的工具调用列表（真相源）；扁平字段 ops/inspect/measure/done 是它的兼容视图 */
+  /** 工具执行记录。建模写入只使用最终 ops。 */
   calls?: AiToolCall[];
   /** 服务端只读工具（查配方 / 查模板 / 查特征树）已执行好的结果，需回灌给模型 */
   notes?: string;
@@ -676,6 +679,7 @@ export interface AiPlan {
   conversationId?: string | null;
   messageId?: string | null;
   userMessageId?: string | null;
+  baseRev?: number;
 }
 
 /** 流式 plan 的中间事件（SSE）：思考过程 / 输出草稿 / 特征树生成进度 */
@@ -689,7 +693,7 @@ export type AiPlanEvent =
   | { type: 'plan'; chars: number }
   /** 连接中断后自动重试：前端据此清掉上一轮的半截草稿，别把两次输出拼在一起 */
   | { type: 'retry'; attempt: number; total: number; delayMs: number; reason: string }
-  | { type: 'result'; reply: string; ops: Array<Record<string, unknown>>; inspect?: AiInspectView[]; measure?: AiMeasureRequest[]; criteria?: string[]; describe?: AiDescribeRequest[]; python?: AiPythonRequest[]; pythonText?: string; pythonReport?: AiPythonReport | null; done?: boolean; calls?: AiToolCall[]; notes?: string; toolTurns?: number; summary: Record<string, number>; provider: string; model: string; mock: boolean; ms?: number; events?: number; repaired?: number; warning?: string; vision?: AiVisionInfo | null; context?: AiContextUsage | null; assembly?: AiAssemblyInfo | null; textures?: AiTextureInfo[]; conversationId?: string | null; messageId?: string | null; userMessageId?: string | null }
+  | ({ type: 'result'; events?: number } & AiPlan)
   | { type: 'error'; message: string };
 
 export interface AiPlanStreamOptions {
@@ -706,6 +710,15 @@ export interface AiApplyResult {
   document: ProjectDocument;
   applied: string[];
   summary: Record<string, number>;
+}
+
+export interface AiDraft {
+  id: string;
+  version: number;
+  baseRev: number;
+  document: ProjectDocument;
+  applied: string[];
+  geometry: Array<{ id: string; name?: string; status: 'deleted' | 'evaluated'; worldSize?: number[]; triangles?: number }>;
 }
 
 export function createAdminApi(baseUrl = '') {
@@ -783,6 +796,10 @@ export function createAiApi(baseUrl = '') {
     internal?: boolean;
     /** 老服务端不支持 /ai/assemble/* 时，退回 /ai/plan 也要按分零件模式生成 */
     mode?: 'assemble';
+    draft?: Pick<AiDraft, 'id' | 'version'> | null;
+    task?: string;
+    drafting?: boolean;
+    visual?: boolean;
   }
 
   const sessionBody = (session?: SessionRef) => ({
@@ -792,6 +809,10 @@ export function createAiApi(baseUrl = '') {
     ...(session?.attachments?.length ? { attachments: session.attachments } : {}),
     ...(session?.internal ? { internal: true } : {}),
     ...(session?.mode ? { mode: session.mode } : {}),
+    ...(session?.draft ? { draftId: session.draft.id, draftVersion: session.draft.version } : {}),
+    ...(session?.task ? { task: session.task } : {}),
+    ...(session?.drafting ? { drafting: true } : {}),
+    ...(session?.visual === false ? { visual: false } : {}),
   });
 
   const planOnce = (
@@ -825,7 +846,7 @@ export function createAiApi(baseUrl = '') {
      */
     async verify(
       projectId: string,
-      input: { goal: string; criteria: string[]; images?: string[]; measureText?: string },
+      input: { goal: string; criteria: string[]; images?: string[]; imageLabels?: string[]; referenceImages?: string[]; measureText?: string },
       session?: SessionRef,
     ) {
       return request<AiVerifyResult>(baseUrl, `/api/projects/${projectId}/ai/verify`, {
@@ -833,7 +854,8 @@ export function createAiApi(baseUrl = '') {
         body: {
           goal: input.goal,
           criteria: input.criteria,
-          ...(input.images?.length ? { images: input.images } : {}),
+          ...(!session?.draft && input.images?.length ? { images: input.images, imageLabels: input.imageLabels } : {}),
+          ...(input.referenceImages?.length ? { referenceImages: input.referenceImages.slice(0, 3) } : {}),
           ...(input.measureText ? { measureText: input.measureText } : {}),
           ...sessionBody(session),
         },
@@ -1004,6 +1026,7 @@ export function createAiApi(baseUrl = '') {
               conversationId: event.conversationId ?? null,
               messageId: event.messageId ?? null,
               userMessageId: event.userMessageId ?? null,
+              baseRev: event.baseRev,
             };
             options.onEvent?.(event);
             return;
@@ -1077,18 +1100,40 @@ export function createAiApi(baseUrl = '') {
       throw lastError;
     },
 
-    async apply(projectId: string, ops: Array<Record<string, unknown>>, message: string) {
+    async apply(projectId: string, ops: Array<Record<string, unknown>>, message: string, baseRev?: number) {
       return request<AiApplyResult>(baseUrl, `/api/projects/${projectId}/ai/apply`, {
         method: 'POST',
-        body: { ops, message },
+        body: { ops, message, baseRev },
       });
     },
 
+    async previewDraft(projectId: string, ops: AiPlan['ops'], baseRev: number, draft?: AiDraft | null) {
+      return request<AiDraft>(baseUrl, `/api/projects/${projectId}/ai/draft`, {
+        method: 'POST', body: { ...sessionBody({ draft }), ops, baseRev },
+      });
+    },
+    async inspectDraft(projectId: string, draft: AiDraft, views: AiInspectView[]) {
+      return request<{ shots: Array<{ label: string; dataUrl: string }> }>(
+        baseUrl, `/api/projects/${projectId}/ai/draft/inspect`, {
+          method: 'POST', body: { ...sessionBody({ draft }), views },
+        },
+      );
+    },
+    async commitDraft(projectId: string, draft: AiDraft) {
+      return request<Pick<AiApplyResult, 'rev' | 'document' | 'applied'>>(baseUrl, `/api/projects/${projectId}/ai/draft/commit`, {
+        method: 'POST', body: sessionBody({ draft }),
+      });
+    },
+    async discardDraft(projectId: string, draft: AiDraft) {
+      return request<{ ok: boolean }>(baseUrl, `/api/projects/${projectId}/ai/draft/discard`, {
+        method: 'POST', body: sessionBody({ draft }),
+      });
+    },
     /** 执行服务端只读工具（search_recipes / describe_model / inspect_tree）：不落库、不产生新版本 */
-    async callTool(projectId: string, name: string, args: Record<string, unknown>) {
+    async callTool(projectId: string, name: string, args: Record<string, unknown>, draft?: AiDraft | null) {
       return request<{ ok: boolean; text: string }>(baseUrl, `/api/projects/${projectId}/ai/tool`, {
         method: 'POST',
-        body: { name, args },
+        body: { name, args, ...sessionBody({ draft }) },
       });
     },
   };

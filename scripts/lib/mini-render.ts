@@ -340,7 +340,7 @@ function renderOne(
 
   const center = view.focus ? new Vector3(...view.focus) : box.getCenter(new Vector3());
   const sphere = box.getBoundingSphere(new Sphere());
-  const radius = Math.max(0.5, view.radius ?? sphere.radius);
+  const radius = view.radius === undefined ? Math.max(0.5, sphere.radius) : Math.max(0.00001, view.radius);
   const fov = (32 * Math.PI) / 180;
   const zoom = view.zoom ?? 1;
   const distance = (radius / Math.sin(fov / 2)) * 1.02 / zoom;
@@ -530,6 +530,28 @@ function renderOne(
     }
   }
   return { width, height, rgb };
+}
+
+/** 在同一坐标系渲染多个构件，保留各自的材质槽。 */
+export function renderModels(
+  models: Array<{ geometry: BufferGeometry; materials: Array<SolidMaterial | null> }>,
+  views: RasterView[],
+  width = 640,
+  height = 480,
+): Buffer[] {
+  const bounds = new Box3();
+  const triangles: Tri[] = [];
+  for (const { geometry, materials } of models) {
+    geometry.computeBoundingBox();
+    if (geometry.boundingBox) bounds.union(geometry.boundingBox);
+    for (const triangle of collectTriangles(geometry, materials)) triangles.push(triangle);
+  }
+  if (!triangles.length || bounds.isEmpty()) return [];
+  const radius = bounds.getBoundingSphere(new Sphere()).radius;
+  return views.map((view) => {
+    const frame = renderOne(triangles, bounds, { radius, ...view }, width, height, 1, ['#dce8ec', '#f4f6f5']);
+    return encodePng(width, height, frame.rgb);
+  });
 }
 
 /** 把多张图拼成一张（网格），便于一次看完多个视角 */

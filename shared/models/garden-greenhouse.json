@@ -1,0 +1,459 @@
+{
+  "id": "garden-greenhouse",
+  "name": "双坡花园温室",
+  "summary": "4.4 m 长的双坡玻璃温室，重复门架、屋脊和透光分格，端墙保留入口。",
+  "features": [
+    {
+      "id": "foundation",
+      "label": "条形基座",
+      "shape": {
+        "shape": "box",
+        "width": 4.5,
+        "depth": 2.52,
+        "height": 0.12
+      },
+      "material": {
+        "color": "#b4a694",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        0,
+        0,
+        0.06
+      ]
+    },
+    {
+      "id": "post--1",
+      "label": "立柱阵列",
+      "shape": {
+        "shape": "box",
+        "width": 0.055,
+        "depth": 0.055,
+        "height": 1.6
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        -2.16,
+        -1.18,
+        0.91
+      ],
+      "pattern": {
+        "type": "linear",
+        "count": 5,
+        "step": [
+          1.08,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "wall--1",
+      "label": "侧墙玻璃分格",
+      "shape": {
+        "shape": "box",
+        "width": 1.018,
+        "depth": 0.014,
+        "height": 1.53
+      },
+      "material": {
+        "color": "#91c8bc",
+        "roughness": 0.24,
+        "opacity": 37
+      },
+      "translate": [
+        -1.62,
+        -1.18,
+        0.91
+      ],
+      "pattern": {
+        "type": "linear",
+        "count": 4,
+        "step": [
+          1.08,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "eave--1",
+      "label": "檐梁",
+      "shape": {
+        "shape": "box",
+        "width": 4.4,
+        "depth": 0.065,
+        "height": 0.065
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        0,
+        -1.18,
+        1.71
+      ]
+    },
+    {
+      "id": "rafter--1",
+      "label": "斜椽阵列",
+      "shape": {
+        "shape": "box",
+        "width": 0.055,
+        "depth": 1.378,
+        "height": 0.055
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        -2.16,
+        -0.59,
+        2.04
+      ],
+      "rotate": [
+        29.25,
+        0,
+        0
+      ],
+      "pattern": {
+        "type": "linear",
+        "count": 5,
+        "step": [
+          1.08,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "roof--1",
+      "label": "坡屋面玻璃",
+      "shape": {
+        "shape": "box",
+        "width": 1.018,
+        "depth": 1.35,
+        "height": 0.012
+      },
+      "material": {
+        "color": "#91c8bc",
+        "roughness": 0.24,
+        "opacity": 37
+      },
+      "translate": [
+        -1.62,
+        -0.59,
+        2.046
+      ],
+      "rotate": [
+        29.25,
+        0,
+        0
+      ],
+      "pattern": {
+        "type": "linear",
+        "count": 4,
+        "step": [
+          1.08,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "entry--1",
+      "label": "入口门框",
+      "shape": {
+        "shape": "box",
+        "width": 0.05,
+        "depth": 0.05,
+        "height": 1.61
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        2.16,
+        -0.42,
+        0.92
+      ]
+    },
+    {
+      "id": "return--1",
+      "label": "前墙侧窗",
+      "shape": {
+        "shape": "box",
+        "width": 0.014,
+        "depth": 0.69,
+        "height": 1.53
+      },
+      "material": {
+        "color": "#91c8bc",
+        "roughness": 0.24,
+        "opacity": 37
+      },
+      "translate": [
+        2.16,
+        -0.79,
+        0.91
+      ]
+    },
+    {
+      "id": "post-1",
+      "label": "立柱阵列",
+      "shape": {
+        "shape": "box",
+        "width": 0.055,
+        "depth": 0.055,
+        "height": 1.6
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        -2.16,
+        1.18,
+        0.91
+      ],
+      "pattern": {
+        "type": "linear",
+        "count": 5,
+        "step": [
+          1.08,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "wall-1",
+      "label": "侧墙玻璃分格",
+      "shape": {
+        "shape": "box",
+        "width": 1.018,
+        "depth": 0.014,
+        "height": 1.53
+      },
+      "material": {
+        "color": "#91c8bc",
+        "roughness": 0.24,
+        "opacity": 37
+      },
+      "translate": [
+        -1.62,
+        1.18,
+        0.91
+      ],
+      "pattern": {
+        "type": "linear",
+        "count": 4,
+        "step": [
+          1.08,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "eave-1",
+      "label": "檐梁",
+      "shape": {
+        "shape": "box",
+        "width": 4.4,
+        "depth": 0.065,
+        "height": 0.065
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        0,
+        1.18,
+        1.71
+      ]
+    },
+    {
+      "id": "rafter-1",
+      "label": "斜椽阵列",
+      "shape": {
+        "shape": "box",
+        "width": 0.055,
+        "depth": 1.378,
+        "height": 0.055
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        -2.16,
+        0.59,
+        2.04
+      ],
+      "rotate": [
+        -29.25,
+        0,
+        0
+      ],
+      "pattern": {
+        "type": "linear",
+        "count": 5,
+        "step": [
+          1.08,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "roof-1",
+      "label": "坡屋面玻璃",
+      "shape": {
+        "shape": "box",
+        "width": 1.018,
+        "depth": 1.35,
+        "height": 0.012
+      },
+      "material": {
+        "color": "#91c8bc",
+        "roughness": 0.24,
+        "opacity": 37
+      },
+      "translate": [
+        -1.62,
+        0.59,
+        2.046
+      ],
+      "rotate": [
+        -29.25,
+        0,
+        0
+      ],
+      "pattern": {
+        "type": "linear",
+        "count": 4,
+        "step": [
+          1.08,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "entry-1",
+      "label": "入口门框",
+      "shape": {
+        "shape": "box",
+        "width": 0.05,
+        "depth": 0.05,
+        "height": 1.61
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        2.16,
+        0.42,
+        0.92
+      ]
+    },
+    {
+      "id": "return-1",
+      "label": "前墙侧窗",
+      "shape": {
+        "shape": "box",
+        "width": 0.014,
+        "depth": 0.69,
+        "height": 1.53
+      },
+      "material": {
+        "color": "#91c8bc",
+        "roughness": 0.24,
+        "opacity": 37
+      },
+      "translate": [
+        2.16,
+        0.79,
+        0.91
+      ]
+    },
+    {
+      "id": "ridge",
+      "label": "屋脊梁",
+      "shape": {
+        "shape": "box",
+        "width": 4.4,
+        "depth": 0.07,
+        "height": 0.06
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        0,
+        0,
+        2.37
+      ]
+    },
+    {
+      "id": "lintel",
+      "label": "门楣",
+      "shape": {
+        "shape": "box",
+        "width": 0.065,
+        "depth": 2.38,
+        "height": 0.064
+      },
+      "material": {
+        "color": "#345b4b",
+        "roughness": 0.62,
+        "metalness": 0
+      },
+      "translate": [
+        2.16,
+        0,
+        1.72
+      ]
+    },
+    {
+      "id": "back-wall",
+      "label": "后墙玻璃",
+      "shape": {
+        "shape": "box",
+        "width": 0.014,
+        "depth": 2.29,
+        "height": 1.53
+      },
+      "material": {
+        "color": "#91c8bc",
+        "roughness": 0.24,
+        "opacity": 37
+      },
+      "translate": [
+        -2.16,
+        0,
+        0.91
+      ]
+    }
+  ]
+}

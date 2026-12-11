@@ -22,5 +22,7 @@ export type {
   PartManifest,
   Placement,
 } from './assembly';
-export { QueryError, loadQueryModels, runQueries } from './query';
+export { QueryError, loadQueryModels, runQueries, runDocumentQueries } from './query';
 export type { QueryModel, QueryRequest } from './query';
+export { captureDraftGeometry, evaluateDraftGeometry } from './draft-geometry';
+export { runDescribe } from '../../src/ai/describe';

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { aiApi, ApiError } from '../data';
-import type { AiContextUsage, AiConversationSummary, AiInspectView, AiPlan, AiPythonReport, AiStatus, AiStoredMessage, AiTextureInfo } from '../data';
+import type { AiContextUsage, AiConversationSummary, AiDraft, AiInspectView, AiPlan, AiPythonReport, AiStatus, AiStoredMessage, AiTextureInfo } from '../data';
 import type { ProjectDocument } from '../bim/types';
 import type { ViewLookRequest } from '../ModelViewport';
-import { MAX_AGENT_STEPS, runAgentLoop } from '../ai/agentLoop';
+import { FIRST_LOOK_VIEWS, MAX_AGENT_STEPS, isContinuation, runAgentLoop } from '../ai/agentLoop';
 import { canNavigateWithArrow, createInputHistory } from '../ai/inputHistory';
 import { runMeasure } from '../ai/measure';
 import { isImeComposing, isImeSubmit } from '../ime';
@@ -70,8 +70,8 @@ interface ChatMessage {
   applied?: boolean;
   /** 自检闭环里这是第几步（第 1 步不显示，避免每句话都挂个「第 1 步」） */
   step?: number;
-  /** 模型自评已满足需求 */
-  done?: boolean;
+  draft?: boolean;
+  baseRev?: number;
   /** 自动应用后的版本号（历史「已应用」没有它） */
   appliedRev?: number;
   mock?: boolean;
@@ -502,6 +502,8 @@ function toChatMessage(item: AiStoredMessage): ChatMessage {
     ops: item.ops,
     summary: item.summary,
     applied: item.applied,
+    draft: item.draft,
+    baseRev: item.baseRev,
     repaired: item.repaired,
     warning: item.warning,
     vision: item.vision ?? null,
@@ -614,8 +616,12 @@ export default function AiPanel({
   /** 最新一版项目文档：闭环会连续 apply，闭包里的 currentDocument 会过期，撤销基线用它 */
   const docRef = useRef(currentDocument);
   docRef.current = currentDocument;
-  /** 最近一条助手气泡：自动应用成功后要把它的状态改成「已应用」 */
+  /** 最近一条助手气泡和草稿的来源消息，提交后统一标记。 */
   const lastPlanRef = useRef<{ id: string; dbId: string | null } | null>(null);
+  const draftRef = useRef<AiDraft | null>(null);
+  const draftMessagesRef = useRef<Array<{ id: string; dbId: string | null }>>([]);
+  const parkedDraftsRef = useRef(new Map<string, { draft: AiDraft; messages: typeof draftMessagesRef.current }>());
+  const [draftVersion, setDraftVersion] = useState(0);
 
   /* ---------- 会话（历史对话） ---------- */
   const [conversations, setConversations] = useState<AiConversationSummary[]>([]);
@@ -641,12 +647,6 @@ export default function AiPanel({
   assembleRef.current = assembleMode;
   const conversationRef = useRef<string | null>(null);
   conversationRef.current = conversationId;
-  /**
-   * 会话的需求锚点：最初那条真实需求。AI 自检/验收都拿它当判定依据，
-   * 否则用户回一句「继续」「再改改」就被当成需求原话，模型会围着细节打转、永远判不了完成。
-   * 新开/切换会话时重置，载入历史时取第一条用户消息。
-   */
-  const anchorGoalRef = useRef('');
   /** 最近一次自检形成的验收清单：中途补话开新循环时接着用，别让硬标准清零 */
   const lastCriteriaRef = useRef<string[]>([]);
 
@@ -882,6 +882,28 @@ export default function AiPanel({
     }
   };
 
+  const releaseDraft = () => {
+    const previous = draftRef.current;
+    draftRef.current = null;
+    draftMessagesRef.current = [];
+    setDraftVersion(0);
+    if (previous) void aiApi.discardDraft(projectId, previous).catch(() => {});
+  };
+
+  const switchDraft = (nextId?: string) => {
+    const currentId = conversationRef.current;
+    if (currentId && draftRef.current) {
+      parkedDraftsRef.current.set(currentId, { draft: draftRef.current, messages: draftMessagesRef.current });
+    }
+    const parked = nextId ? parkedDraftsRef.current.get(nextId) : undefined;
+    if (nextId) parkedDraftsRef.current.delete(nextId);
+    draftRef.current = parked?.draft ?? null;
+    draftMessagesRef.current = parked?.messages.map((message) => ({
+      ...message, id: message.dbId ? `db-${message.dbId}` : message.id,
+    })) ?? [];
+    setDraftVersion(parked?.draft.version ?? 0);
+  };
+
   const openConversation = async (id: string) => {
     // 生成中切走会话，回来的结果会落到另一个会话的消息流里，直接挡住
     if (busy) return;
@@ -892,8 +914,8 @@ export default function AiPanel({
       setHistoryOpen(false);
       const stored = conversation.messages ?? [];
       const loaded = stored.filter((item) => !item.internal).map(toChatMessage);
+      switchDraft(conversation.id);
       setMessages(loaded);
-      anchorGoalRef.current = loaded.find((item) => item.role === 'user')?.text ?? '';
       // 刷新页面后也接着用上一次的硬标准：从最近一条带清单的回执里恢复
       const withCriteria = [...stored].reverse().find((item) => Array.isArray(item.criteria) && item.criteria.length);
       lastCriteriaRef.current = withCriteria?.criteria?.slice(0, 8) ?? [];
@@ -910,9 +932,9 @@ export default function AiPanel({
       setConversationId(conversation.id);
       rememberConversation(conversation.id);
       setMessages([]);
+      switchDraft();
       setUsage(null);
       lastCriteriaRef.current = [];
-      anchorGoalRef.current = '';
       if (!silent) setHistoryOpen(false);
       setConversations((current) => [{
         id: conversation.id,
@@ -1100,11 +1122,6 @@ export default function AiPanel({
    * 应用之后等一会儿再截图：几何（布尔合并）是在 React 提交后才重建的，
    * 立刻拍会拍到改之前的样子——那正是「改完说没改」的来源。
    */
-  const settleAfterApply = () => new Promise<void>((resolve) => {
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => window.setTimeout(resolve, 260)));
-  });
-
-  /** 进度卡片上的一句话：自检循环里要让人看出「第几步、在干什么」，而不是一直转圈 */
   const setPhase = (text: string) => {
     const current = progressRef.current;
     if (!current) return;
@@ -1122,6 +1139,8 @@ export default function AiPanel({
     label: string,
     internal = false,
     assemble = false,
+    task = '',
+    drafting = false,
   ) => {
     const startedAt = Date.now();
     const initial: AiProgress = {
@@ -1193,6 +1212,9 @@ export default function AiPanel({
       imageThumbs: round.thumbs,
       imageShots: round.shots,
       attachments: round.files,
+      draft: drafting ? draftRef.current : null,
+      task,
+      drafting,
       // 自检回执不当作对话框里的用户发言（仍进上下文）
       internal,
     });
@@ -1201,7 +1223,7 @@ export default function AiPanel({
   };
 
   /** 结果落成气泡，并同步会话列表（服务端可能刚给会话起了标题） */
-  const pushPlan = (plan: AiPlan, step = 0) => {
+  const pushPlan = (plan: AiPlan, step = 0, drafting = false) => {
     // 服务端按预算分配后的真实占用：压缩后这里会立刻变小
     if (plan.context) setUsage(plan.context);
     if (plan.conversationId) {
@@ -1236,7 +1258,8 @@ export default function AiPanel({
       texturePreviews: collectTexturePreviews(plan.ops),
       python: plan.pythonReport ?? null,
       step: step > 1 ? step : undefined,
-      done: Boolean(plan.done && !plan.ops?.length && !plan.inspect?.length && !plan.measure?.length && !plan.describe?.length && !plan.python?.length),
+      draft: drafting,
+      baseRev: plan.baseRev,
     }]);
     if (plan.pythonReport?.scripts) {
       const info = plan.pythonReport;
@@ -1263,22 +1286,9 @@ export default function AiPanel({
     }
   };
 
-  /** 这一轮的指令已经自己落地了：把气泡从「待应用」改成「已应用」 */
-  const markLastApplied = (rev: number) => {
-    const last = lastPlanRef.current;
-    if (!last) return;
-    setMessages((current) => current.map((item) => (
-      item.id === last.id ? { ...item, applied: true, appliedRev: rev } : item
-    )));
-  };
-
-  /**
-   * 把指令写进模型（自检闭环与「应用到模型」按钮共用）。
-   * 撤销基线用 docRef 而不是闭包里的 currentDocument：闭环里会连续 apply，props 还没跟上。
-   */
-  const applyOps = async (ops: Array<Record<string, unknown>>, messageId?: string | null) => {
+  const applyOps = async (ops: Array<Record<string, unknown>>, messageId?: string | null, baseRev?: number) => {
     const previous = docRef.current;
-    const result = await aiApi.apply(projectId, ops, 'AI 自检闭环');
+    const result = await aiApi.apply(projectId, ops, 'AI 建模指令', baseRev);
     onApplied(result.document, result.rev, previous);
     docRef.current = result.document;
     if (conversationRef.current && messageId) {
@@ -1371,28 +1381,26 @@ export default function AiPanel({
     return shots;
   };
 
-  /** 闭环怎么结束的：一句话交代清楚，别让用户猜「它是不是停了」 */
-  const agentNote = (run: AgentRun): string => {
-    const tally = `${run.steps} 步、${run.applied} 次修改${run.shots ? `、${run.shots} 张截图` : ''}`;
+  const agentNote = (run: AgentRun, hasDraft: boolean): string => {
+    const details = run.failures.slice(0, 4).join('；');
+    const pending = hasDraft ? '已保留草稿，可以回复「继续」。' : '';
     switch (run.reason) {
       case 'done':
-        return run.shots
-          ? `✓ 自检完成（${tally}）：AI 看图核对后认为已满足需求。可在视口里自己再转一圈确认。`
-          : `本轮已结束（${tally}），未进行视觉复核。`;
+        return `验收通过（${run.steps} 步、${run.applied} 次草稿修改）。`;
       case 'apply-failed':
-        return `修改未成功应用，AI 没有提供有效修正${run.error ? `：${run.error}` : '。'}`;
+        return `修改未能写入草稿。 ${run.error ?? ''} ${pending}`.trim();
       case 'verify-failed':
-        return `独立验收反复未通过，先停在这里（${tally}）。可以补一句具体差异让它接着改。`;
+        return `验收未通过。 ${details} ${pending}`.trim();
       case 'max-steps':
-        return `已跑满 ${run.steps} 步还没收敛，先停在这里。回复「继续」可以接着改。`;
+        return `已用完 ${run.steps} 步建模预算。 ${details} ${pending}`.trim();
       case 'repeated':
-        return `AI 反复要同样的视角却没有新的修改，已停下避免空转（${tally}）。`;
+        return `重复查询没有带来进展。 ${pending}`.trim();
       case 'no-action':
-        return `AI 这一轮只给了文字、没有真正动手就结束了（${tally}）。回复「继续」让它接着核对或修改；如果模型总说要测量却不下指令，可以给一句「用 measure 工具量一下」。也可以自己在视口里转一圈确认。`;
+        return pending;
       case 'inspect-failed':
-        return '视口里没有可看的画面（还没建构件 / 还没渲染完），这次自检跳过了。';
+        return `当前版本无法生成可用截图。 ${pending}`.trim();
       case 'stopped':
-        return `已停止（第 ${run.steps} 步）。已经应用的修改可以 Ctrl/Cmd+Z 撤销。`;
+        return `已停止。 ${pending}`.trim();
       default:
         return '';
     }
@@ -1438,8 +1446,18 @@ export default function AiPanel({
       || (userImages.length ? '请参照这张图片把这个产品建出来（尺寸按图上比例估算）。' : '')
       || (userFiles.length ? '请参考这几个附件里的内容，把模型建出来。' : '');
     if (!content || busy) return;
-    // 会话还没有锚点 → 这条就是最初的真实需求；之后「继续」「再改改」都不再覆盖它
-    if (!anchorGoalRef.current) anchorGoalRef.current = content;
+    const continueTask = isContinuation(content);
+    const pastInstructions = messages.filter((message) => message.role === 'user' && !isContinuation(message.text));
+    const currentInstructions = [...pastInstructions.map((message) => message.text), ...(!continueTask ? [content] : [])];
+    const instructions = currentInstructions.length > 5 ? [currentInstructions[0], ...currentInstructions.slice(-4)] : currentInstructions;
+    const retainedRefs = [...messages].reverse().find((message) => message.role === 'user' && message.images?.length)?.images ?? [];
+    const referenceImages = userImages.length ? userImages : retainedRefs;
+    const referenceThumbs = userImages.length ? userThumbs : retainedRefs;
+    const task = [
+      '【当前有效需求】按提出顺序，后提出的明确改动覆盖冲突的旧要求，其余继续有效。',
+      ...instructions,
+      ...(lastCriteriaRef.current.length ? ['此前验收项（按当前有效需求更新）：', ...lastCriteriaRef.current] : []),
+    ].join('\n');
     setBusy(true);
     setCommandsOpen(false);
     stopRef.current = false;
@@ -1450,7 +1468,7 @@ export default function AiPanel({
     const canSee = await confirmCanSee();
     const hasGeometry = Array.isArray(currentDocument?.elements) && currentDocument.elements.length > 0;
     let shot: string | null = null;
-    if (showView && canSee && hasGeometry) {
+    if (showView && canSee && hasGeometry && !draftRef.current) {
       try {
         const raw = viewport?.capture() ?? null;
         const shrunk = raw ? await shrinkDataUrl(raw, 1024, 0.72) : null;
@@ -1460,8 +1478,8 @@ export default function AiPanel({
       }
     }
     // 截图排在用户参考图之后，同样受 4 张上限约束
-    const includeShot = Boolean(shot) && userImages.length < MAX_IMAGES;
-    const images = includeShot && shot ? [...userImages, shot] : userImages;
+    const includeShot = Boolean(shot) && referenceImages.length < MAX_IMAGES;
+    const images = includeShot && shot ? [...referenceImages, shot] : referenceImages;
     // 缩略图也一起存：历史会话里还能看到「当时它看到的是什么」，只是折成一条小提示
     const shotThumb = includeShot && shot ? await shrinkDataUrl(shot, 200, 0.66).catch(() => null) : null;
     const storedThumbs = shotThumb ? [...userThumbs, shotThumb] : userThumbs;
@@ -1512,50 +1530,82 @@ export default function AiPanel({
         return;
       }
 
+      let baseRev: number | undefined;
+      let submitted = false;
       const run = await runAgentLoop(firstRound, {
         goal: content,
-        originalGoal: anchorGoalRef.current || undefined,
-        initialCriteria: lastCriteriaRef.current,
-        referenceImages: userImages,
-        referenceThumbs: userThumbs,
+        instructions,
+        initialCriteria: continueTask ? lastCriteriaRef.current : [],
+        referenceImages,
+        referenceThumbs,
+        includeShotsInPlan: canSee && status?.mock !== true,
         plan: async (round) => {
           roundNo += 1;
           const label = roundNo > 1 ? `自检第 ${roundNo}/${MAX_AGENT_STEPS} 步 · ` : '';
-          const plan = await runRound(round, roundNo === 1 ? history : [], label, roundNo > 1, roundNo === 1 && assembleRef.current);
-          pushPlan(plan, roundNo);
+          const plan = await runRound(
+            round, roundNo === 1 ? history : [], label, roundNo > 1,
+            roundNo === 1 && assembleRef.current && !draftRef.current, roundNo === 1 ? task : '', true,
+          );
+          baseRev = plan.baseRev;
+          pushPlan(plan, roundNo, true);
           return plan;
         },
         apply: async (ops) => {
-          setPhase(`第 ${roundNo} 步：正在把修改写进模型…`);
-          const result = await applyOps(ops, lastPlanRef.current?.dbId);
-          markLastApplied(result.rev);
-          // 让几何重建完再交回闭环：下一张截图必须反映这次修改
-          await settleAfterApply();
-          return { note: `已应用 ${result.count} 条指令（rev ${result.rev}）` };
+          if (baseRev === undefined) throw new Error('服务端需要更新后才能生成可验收的草稿');
+          setPhase(`第 ${roundNo} 步：正在生成草稿几何…`);
+          const draft = await aiApi.previewDraft(projectId, ops, baseRev, draftRef.current);
+          draftRef.current = draft;
+          setDraftVersion(draft.version);
+          if (lastPlanRef.current) draftMessagesRef.current.push(lastPlanRef.current);
+          const sizes = draft.geometry.slice(0, 8).map((item) => item.worldSize
+            ? `${item.name}（${item.id}）外包 ${item.worldSize.join(' × ')} m`
+            : `${item.id} 已移除`);
+          return { note: [`草稿 v${draft.version} 已写入 ${draft.applied.length} 条指令`, ...sizes].join('；') };
         },
-        inspect: (views) => inspectViews(views, `自检第 ${roundNo}/${MAX_AGENT_STEPS} 步 · `),
+        inspect: async (views) => {
+          const draft = draftRef.current;
+          if (!draft) return inspectViews(views, `自检第 ${roundNo}/${MAX_AGENT_STEPS} 步 · `);
+          setPhase(`第 ${roundNo} 步：正在渲染草稿视角…`);
+          try {
+            const { shots } = await aiApi.inspectDraft(projectId, draft, views);
+            if (shots.length) setMessages((current) => [...current, {
+              id: newId(), role: 'system', text: `草稿 v${draft.version}`, views: shots,
+            }]);
+            return Promise.all(shots.map(async (shot) => ({
+              ...shot, thumb: await shrinkDataUrl(shot.dataUrl, 200, 0.66).catch(() => shot.dataUrl),
+            })));
+          } catch {
+            return [];
+          }
+        },
         stopped: () => stopRef.current,
         measure: async (requests) => {
           setPhase(`第 ${roundNo} 步：正在测量几何位置…`);
           await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-          return runMeasure(docRef.current, requests);
+          return runMeasure(draftRef.current?.document ?? docRef.current, requests);
         },
-        verify: async ({ goal: verifyGoal, criteria, images: verifyImages, measureText, step }) => {
+        verify: async ({ goal: verifyGoal, criteria, images: verifyImages, imageLabels, referenceImages: targets, measureText, step }) => {
           setPhase(`第 ${step} 步：独立验收正在逐项核对…`);
           try {
+            if (draftRef.current && canSee && !verifyImages.length) {
+              await aiApi.inspectDraft(projectId, draftRef.current, FIRST_LOOK_VIEWS);
+            }
             return await aiApi.verify(projectId, {
               goal: verifyGoal,
               criteria,
               images: verifyImages,
+              imageLabels,
+              referenceImages: targets,
               measureText,
-            }, { conversationId: conversationRef.current });
+            }, { conversationId: conversationRef.current, draft: draftRef.current, visual: canSee });
           } catch (error) {
             return { pass: false, failures: [error instanceof Error ? error.message : '独立验收调用失败'] };
           }
         },
         callTool: async (name, args) => {
           setPhase(`第 ${roundNo} 步：正在查询建模资料（${name}）…`);
-          const result = await aiApi.callTool(projectId, name, args);
+          const result = await aiApi.callTool(projectId, name, args, draftRef.current);
+          if (!result.ok) throw new Error(result.text);
           return result.text;
         },
         recall: async (goal) => {
@@ -1586,15 +1636,34 @@ export default function AiPanel({
       });
       // 保存本轮清单，供下一句「继续修」继承；中途取消时保留上一份有效的
       if (run.criteria.length) lastCriteriaRef.current = run.criteria;
-      const note = agentNote(run);
+      if (run.reason === 'done' && draftRef.current && !stopRef.current) {
+        setPhase('已通过验收，正在提交草稿…');
+        const previous = docRef.current;
+        const result = await aiApi.commitDraft(projectId, draftRef.current);
+        onApplied(result.document, result.rev, previous);
+        const sourceIds = new Set(draftMessagesRef.current.map(({ id }) => id));
+        const dbIds = draftMessagesRef.current.flatMap(({ dbId }) => dbId ? [dbId] : []);
+        const conversation = conversationRef.current;
+        if (conversation) for (const id of dbIds) {
+          void aiApi.markApplied(conversation, id, result.rev).catch(() => {});
+        }
+        setMessages((current) => current.map((item) => sourceIds.has(item.id)
+          ? { ...item, applied: true, appliedRev: result.rev } : item));
+        draftRef.current = null;
+        draftMessagesRef.current = [];
+        setDraftVersion(0);
+        submitted = true;
+      }
+      const note = submitted ? `${agentNote(run, false)} 已提交到项目。` : agentNote(run, Boolean(draftRef.current));
       if (note) setMessages((current) => [...current, { id: newId(), role: 'system', text: note }]);
     } catch (caught) {
-      const message = caught instanceof ApiError ? caught.message : 'AI 调用失败';
+      if (caught instanceof ApiError && draftRef.current && [404, 409].includes(caught.status)) releaseDraft();
+      const message = caught instanceof Error ? caught.message : 'AI 调用失败';
       if (message.includes('已停止生成') || stopRef.current) {
         setMessages((current) => [...current, {
           id: newId(),
           role: 'system',
-          text: roundNo > 1 ? `已停止（第 ${roundNo} 步）。已经应用的修改可以 Ctrl/Cmd+Z 撤销。` : '已停止生成。',
+          text: draftRef.current ? '已停止生成，草稿可继续修改。' : '已停止生成。',
         }]);
       } else {
         setError(message);
@@ -1613,7 +1682,7 @@ export default function AiPanel({
     setBusy(true);
     setError('');
     try {
-      const result = await applyOps(message.ops, message.dbId);
+      const result = await applyOps(message.ops, message.dbId, message.baseRev);
       setMessages((current) => current.map((item) => (
         item.id === message.id ? { ...item, applied: true, appliedRev: result.rev } : item
       )).concat({
@@ -1957,7 +2026,7 @@ export default function AiPanel({
                     {message.mock ? <em>Mock</em> : null}
                     {message.repaired ? <span title="服务端预校验发现参数越界，已让模型改好">已自动修正参数</span> : null}
                     {message.step ? <em title="自检闭环的第几步">{`自检 ${message.step}`}</em> : null}
-                    {message.done ? <span title="AI 看图核对后认为已满足需求">已核对</span> : null}
+                    {message.draft && !message.applied ? <span>草稿指令</span> : null}
                   </div>
                   <details>
                     <summary>查看 {message.ops.length} 条指令</summary>
@@ -1978,7 +2047,7 @@ export default function AiPanel({
                     <div className="ai-applied">
                       已应用到模型{message.appliedRev ? `（rev ${message.appliedRev}）` : ''}
                     </div>
-                  ) : (
+                  ) : !message.draft ? (
                     <div className="ai-op-actions">
                       <button
                         className="primary"
@@ -1992,7 +2061,7 @@ export default function AiPanel({
                       </button>
                       <button disabled={busy} onClick={() => discard(message.id)}>放弃</button>
                     </div>
-                  )}
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -2033,6 +2102,13 @@ export default function AiPanel({
         </div>
       ) : null}
 
+      {draftVersion ? (
+        <div className="ai-warning">
+          <span>草稿 v{draftVersion} 已保留</span>
+          <button type="button" disabled={busy} onClick={() => void send('继续')}>继续修改</button>
+          <button type="button" disabled={busy} onClick={releaseDraft}>放弃草稿</button>
+        </div>
+      ) : null}
       <form
         className={`ai-input ${dropping ? 'dropping' : ''}`}
         onKeyDown={(event) => {
@@ -2185,7 +2261,7 @@ export default function AiPanel({
         <div className="ai-foot-toggles">
         <label
           className="ai-see-toggle"
-          title="打开后：AI 改完立刻写进模型，然后自己转视角截图核对，不满意继续改，直到它认为满足需求才停（可随时点「停止」）。关掉则只给指令，由你手动应用"
+          title="打开后先生成草稿并核对，通过验收后才写进项目。关闭时可手动应用每份方案。"
         >
           <input
             type="checkbox"

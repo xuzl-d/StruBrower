@@ -22,6 +22,7 @@ export type {
   AiConversation,
   AiConversationSummary,
   AiDescribeRequest,
+  AiDraft,
   AiInspectView,
   AiMeasureRequest,
   AiPlan,
