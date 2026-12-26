@@ -2,6 +2,42 @@
   "id": "caged-desk-fan",
   "name": "三叶银灰台扇",
   "summary": "按参考照片建模：深灰圆形密网罩、三片微透灰绿色宽叶、银色圆面盖、浅色收腰立柱和带四档按键的银灰椭圆底座。照片未给出尺寸与背面，按可见比例估算。",
+  "params": [
+    {
+      "key": "height",
+      "label": "台扇总高（等比）",
+      "unit": "length",
+      "default": 0.6103,
+      "min": 0.35,
+      "max": 0.9,
+      "step": 0.005
+    },
+    {
+      "key": "blades",
+      "label": "扇叶数量",
+      "unit": "count",
+      "default": 3,
+      "min": 3,
+      "max": 5,
+      "step": 1,
+      "integer": true
+    },
+    {
+      "key": "spokes",
+      "label": "前罩辐条",
+      "unit": "count",
+      "default": 88,
+      "min": 48,
+      "max": 96,
+      "step": 1,
+      "integer": true
+    }
+  ],
+  "bindings": {
+    "model.scale": "height / 0.6103",
+    "f14.g2.count": "blades",
+    "f15.spokes": "spokes"
+  },
   "features": [
     {
       "id": "base",

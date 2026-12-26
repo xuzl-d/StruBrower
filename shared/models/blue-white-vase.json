@@ -2,6 +2,20 @@
   "id": "blue-white-vase",
   "name": "青花瓷瓶（几何纹样）",
   "summary": "薄壁撇口瓶，四档青花料分色；缠枝莲、仰莲瓣与口沿回纹都是贴在曲面上的薄几何，不依赖贴图",
+  "params": [
+    {
+      "key": "height",
+      "label": "瓶高（等比）",
+      "unit": "length",
+      "default": 0.32,
+      "min": 0.12,
+      "max": 0.8,
+      "step": 0.01
+    }
+  ],
+  "bindings": {
+    "model.scale": "height / 0.32"
+  },
   "features": [
     {
       "id": "bwv-01",

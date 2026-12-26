@@ -66,19 +66,23 @@ await new Promise((resolve) => reservation.close(resolve));
 
 const origin = `http://127.0.0.1:${port}`;
 const upstream = `http://127.0.0.1:${gateway.address().port}`;
-const server = spawn(process.execPath, ['--experimental-sqlite', 'server/index.js'], {
-  env: {
-    ...process.env, PORT: String(port), HOST: '127.0.0.1', STRU_DATA_DIR: dir,
-    STRU_DB: path.join(dir, 'test.db'), STRU_ALLOW_REGISTER: '1', STRU_AI_RATE_LIMIT: '100',
-    STRU_AI_PROVIDER: 'openai', STRU_AI_MODEL: 'text-planner', STRU_AI_BASE_URL: upstream + '/v1', STRU_AI_API_KEY: 'test',
-    STRU_AI_VISION_MODEL: 'vision-reviewer', STRU_AI_VISION_BASE_URL: upstream + '/vision', STRU_AI_VISION_API_KEY: 'test-vision',
-  },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
-let serverOutput = '';
-server.stdout.on('data', (chunk) => { serverOutput += chunk; });
-server.stderr.on('data', (chunk) => { serverOutput += chunk; });
+function startServer() {
+  const child = spawn(process.execPath, ['--experimental-sqlite', 'server/index.js'], {
+    env: {
+      ...process.env, PORT: String(port), HOST: '127.0.0.1', STRU_DATA_DIR: dir,
+      STRU_DB: path.join(dir, 'test.db'), STRU_ALLOW_REGISTER: '1', STRU_AI_RATE_LIMIT: '100',
+      STRU_AI_PROVIDER: 'openai', STRU_AI_MODEL: 'text-planner', STRU_AI_BASE_URL: upstream + '/v1', STRU_AI_API_KEY: 'test',
+      STRU_AI_VISION_MODEL: 'vision-reviewer', STRU_AI_VISION_BASE_URL: upstream + '/vision', STRU_AI_VISION_API_KEY: 'test-vision',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.on('data', (chunk) => { serverOutput += chunk; });
+  child.stderr.on('data', (chunk) => { serverOutput += chunk; });
 
+  return child;
+}
+let serverOutput = '';
+let server = startServer();
 let token;
 async function api(route, body, expected = 200) {
   const response = await fetch(origin + route, {
@@ -118,7 +122,25 @@ try {
   assert.deepEqual(saved.conversation.messages.at(-1).criteria, criteria);
   assert.equal(saved.conversation.messages.at(-1).draft, true);
 
-  const first = await api(`${root}/ai/draft`, { baseRev: plan.baseRev, ops: plan.ops });
+  const first = await api(`${root}/ai/draft`, {
+    baseRev: plan.baseRev, ops: plan.ops, conversationId: conversation.id, messageId: plan.messageId,
+  });
+  server.kill('SIGTERM');
+  await once(server, 'exit');
+  server = startServer();
+  const restartDeadline = Date.now() + 12000;
+  for (;;) {
+    try { await api('/api/health'); break; } catch (error) {
+      if (Date.now() > restartDeadline || server.exitCode !== null) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  const { recovery } = await api(`/api/ai/conversations/${conversation.id}`);
+  assert.equal(recovery.id, first.id);
+  assert.deepEqual(recovery.document, first.document);
+  assert.deepEqual(recovery.messageIds, [plan.messageId]);
+  assert.equal(recovery.stale, false);
+  await api(`${root}/ai/draft`, { baseRev: 1, ops: plan.ops, conversationId: conversation.id }, 409);
   const ref = { draftId: first.id, draftVersion: first.version };
   assert.equal((await api(`${root}/document`)).document.elements.length, 0);
   const plate = first.document.elements[0];
@@ -164,6 +186,7 @@ try {
   const parallel = await api(`${root}/ai/draft`, { baseRev: 1, ops: plan.ops });
   const commit = await api(`${root}/ai/draft/commit`, latest);
   assert.equal(commit.rev, 2);
+  assert.equal((await api(`/api/ai/conversations/${conversation.id}`)).recovery, undefined);
   assert.equal(commit.document.elements.length, 1);
   await api(`${root}/ai/draft/inspect`, { draftId: parallel.id, draftVersion: 1, views: [{ view: 'iso' }] }, 409);
   console.log('✓ 草稿、续改、几何断言、独立视觉验收和版本冲突测试通过');

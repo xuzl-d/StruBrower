@@ -1,112 +1,80 @@
-/**
- * 模型库（设计库）对话框：`SOLID_TEMPLATES` 的图形化入口。
- *
- * 之前模板只藏在「体量 → 特征实体 → 属性面板 → 编辑造型 → 模板下拉」四层后面，
- * 用户找不到也说得过去。这里一次列全，点卡片直接在当前标高落一个构件，
- * 带参数绑定的模型（支架）落完自动进特征树编辑器，宽 / 高当场能改。
- */
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import ModalShell from './ModalShell';
-import { SOLID_TEMPLATES } from '../bim/solidTemplates';
-import { countSolidFeatures } from '../bim/solid';
-import { paramTemplate } from '../bim/parametric';
+import ModelPreview from './ModelPreview';
+import { LIBRARY_MODELS, defaultModelParams } from '../../shared/library.js';
 
 interface LibraryDialogProps {
   readOnly: boolean;
-  /** 放置到当前标高；带参数的模型会顺带打开特征树（可改尺寸） */
-  onPlace: (templateId: string) => void;
+  onPlace: (templateId: string, params?: Record<string, number>) => void;
   onClose: () => void;
 }
 
-export default function LibraryDialog({ readOnly, onPlace, onClose }: LibraryDialogProps) {
-  const entries = useMemo(
-    () =>
-      SOLID_TEMPLATES.map((template) => {
-        const spec = template.parametric ? paramTemplate(template.parametric.template) : null;
-        return { template, spec, count: countSolidFeatures(template.build()) };
-      }),
-    [],
-  );
-  const [active, setActive] = useState(
-    entries.find((entry) => entry.template.parametric)?.template.id ?? entries[0]?.template.id ?? '',
-  );
-  const current = entries.find((entry) => entry.template.id === active) ?? entries[0] ?? null;
+const groups = [
+  ['建筑与景观', 'pavilion-oct', 'stone-arch-bridge', 'garden-greenhouse', 'slatted-park-bench'],
+  ['生活用品', 'blue-white-vase', 'football', 'caged-desk-fan', 'articulated-desk-lamp'],
+  ['机械零件', 'bracket', 'four-hole-mounting-plate', 'flanged-pipe-elbow', 'gear', 'pipe', 'screwdriver'],
+];
+const category = (id: string) => groups.find((items) => items.includes(id))?.[0] ?? '交通与设备';
 
-  const place = (id: string) => {
+export default function LibraryDialog({ readOnly, onPlace, onClose }: LibraryDialogProps) {
+  const [query, setQuery] = useState('');
+  const [group, setGroup] = useState('');
+  const [active, setActive] = useState(LIBRARY_MODELS[0]?.id);
+  const [edits, setEdits] = useState<Record<string, Record<string, number>>>({});
+  const entries = LIBRARY_MODELS.filter(({ name, id, summary }) => (!group || category(id) === group)
+    && [name, id, summary].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const current = entries.find(({ id }) => id === active) ?? entries[0];
+  function place(id: string) {
     if (readOnly) return;
-    onPlace(id);
+    onPlace(id, edits[id]);
     onClose();
-  };
+  }
 
   return (
-    <ModalShell
-      cardClassName="modal-card library-card"
-      cardStyle={{ width: 'min(1020px, 94vw)' }}
-      ariaLabel="模型库"
-    >
+    <ModalShell cardClassName="modal-card library-dialog" cardStyle={{ width: 'min(1100px, 95vw)' }} ariaLabel="模型库">
       <div className="modal-head">
-        <div>
-          <strong>模型库</strong>
-          <span>
-            {entries.length} 个预置造型 · 都是特征树数据，落下来还能逐项改（双击卡片直接放置）
-          </span>
-        </div>
+        <div><strong>模型库</strong><span>{entries.length} 个造型 · 双击卡片放置</span></div>
         <button className="modal-close" onClick={onClose} aria-label="关闭">✕</button>
       </div>
-
-      <div className="modal-body">
-        <div className="library-grid">
-          {entries.map((entry) => {
-            const { template, spec, count } = entry;
-            const selected = template.id === active;
-            return (
-              <button
-                key={template.id}
-                className={`library-card${selected ? ' active' : ''}`}
-                onClick={() => setActive(template.id)}
-                onDoubleClick={() => place(template.id)}
-                disabled={readOnly}
-                title={readOnly ? '当前角色为查看者，无法放置' : `${template.name}：双击放置`}
-              >
-                <div className="library-card-head">
-                  <span className="library-card-name">{template.name}</span>
-                  {spec ? <em className="library-badge param">参数化</em> : <em className="library-badge">静态</em>}
-                </div>
-                <p className="library-card-note">{template.summary}</p>
-                <div className="library-card-meta">
-                  <span>{count} 个特征</span>
-                  {spec ? <span>{spec.params.length} 个驱动参数</span> : <span>特征树固定</span>}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {current?.spec ? (
-          <div className="library-hint">
-            <strong>{current.template.name}</strong>
-            <span>{current.spec.summary}</span>
-            <span className="library-hint-params">
-              {current.spec.params.map((item) => `${item.label} ${item.default}${item.unit === 'length' ? ' m' : ''}`).join(' · ')}
-            </span>
-          </div>
-        ) : current ? (
-          <div className="library-hint">
-            <strong>{current.template.name}</strong>
-            <span>静态特征树：放置后可在特征树编辑器里逐项改形状与尺寸，但没有整组联动的参数。</span>
-          </div>
-        ) : null}
+      <div className="library-tools">
+        <input aria-label="搜索模型" type="search" placeholder="搜索名称、用途或编号" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <select aria-label="模型分类" value={group} onChange={(e) => setGroup(e.target.value)}>
+          <option value="">全部分类</option>
+          {[...new Set(LIBRARY_MODELS.map(({ id }) => category(id)))].map((name) => <option key={name}>{name}</option>)}
+        </select>
       </div>
-
+      <div className="modal-body library-content">
+        <div className="library-grid">
+          {!current && <p>没有匹配的模型</p>}
+          {entries.map(({ id, name, params }) => (
+            <button key={id} type="button" className={`library-card${current?.id === id ? ' active' : ''}`}
+              aria-pressed={current?.id === id} onClick={() => setActive(id)} onDoubleClick={() => place(id)}>
+              <img loading="lazy" src={`/library/${id}.png`} alt="" />
+              <span className="library-card-name">{name}</span>
+              <span className="library-card-meta">{params.length ? `${params.length} 个参数` : '静态特征树'}</span>
+            </button>
+          ))}
+        </div>
+        {current && <aside className="library-detail">
+          <strong>{current.name}</strong>
+          <ModelPreview id={current.id} params={edits[current.id]} />
+          <p>{current.summary}</p>
+          {current.params.map(({ key, label, min, max, step, default: initial, unit }) => {
+            const value = edits[current.id]?.[key] ?? initial;
+            return <label key={key}>
+              <span>{label}</span><output>{unit === 'length' ? `${Number((value * 1000).toFixed(2))} mm` : value}</output>
+              <input type="range" min={min} max={max} step={step} value={value}
+                onChange={(e) => setEdits({ ...edits, [current.id]: {
+                  ...(edits[current.id] ?? defaultModelParams(current.id)), [key]: e.target.valueAsNumber,
+                } })} />
+            </label>;
+          })}
+          {current.params.length > 0 && <button onClick={() => setEdits({ ...edits, [current.id]: defaultModelParams(current.id) })}>恢复默认参数</button>}
+        </aside>}
+      </div>
       <div className="modal-foot library-foot">
-        <span>放置位置：当前标高、原点附近（已有构件时自动让位） · 放置后可拖动定位</span>
-        <button
-          className="primary"
-          disabled={readOnly || !current}
-          onClick={() => current && place(current.template.id)}
-        >
-          放置到当前标高
-        </button>
+        <span>{readOnly ? '当前角色仅可预览' : '放置到当前标高，自动避开已有造型'}</span>
+        <button className="primary" disabled={readOnly || !current} onClick={() => current && place(current.id)}>放置到当前标高</button>
       </div>
     </ModalShell>
   );

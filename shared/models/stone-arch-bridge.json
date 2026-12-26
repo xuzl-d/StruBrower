@@ -2,6 +2,20 @@
   "id": "stone-arch-bridge",
   "name": "单孔石拱桥",
   "summary": "4 m 净跨的半圆石拱，15 块拱券石、实体拱肩、铺石桥面及双侧栏墙。桥长 7.4 m，适合测试贯通开口和阵列。",
+  "params": [
+    {
+      "key": "length",
+      "label": "桥全长（等比）",
+      "unit": "length",
+      "default": 7.42,
+      "min": 4,
+      "max": 20,
+      "step": 0.01
+    }
+  ],
+  "bindings": {
+    "model.scale": "length / 7.42"
+  },
   "features": [
     {
       "id": "left-abutment",

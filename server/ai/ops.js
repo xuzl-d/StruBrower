@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { solveJoints } from './joints.js';
 import { OpsError } from './errors.js';
 import { describeFeature, normalizeFeature, normalizeFeatures, patchFeature } from './solid.js';
 import { buildModelFeatures, libraryModelIds, modelDocument, modelHasParams } from '../../shared/library.js';
@@ -24,6 +25,8 @@ const OPS = new Set([
   'addSolid',
   'addDecal',
   'setParams',
+  'detachParams',
+  'setJoints',
   'setDimensions',
   'setConstraints',
   'addFeature',
@@ -245,7 +248,7 @@ function assertStaticSolid(element, action) {
   if (element.parametric) {
     throw new OpsError(
       `「${element.name}」是参数化构件（模板 ${element.parametric.template}）：${action}请改用 setParams 调整参数；`
-      + '要自由编辑特征，先在造型对话框里点「断开参数化」',
+      + '要自由编辑特征，先用 detachParams 保留当前形状并断开参数化',
     );
   }
 }
@@ -452,7 +455,7 @@ export function applyOps(document, ops) {
           if (modelHasParams(libraryId)) {
             const { params: values, issues } = coerceParams(libraryId, params);
             if (issues.length) throw new OpsError(issues[0]);
-            parametric = { template: libraryId, params: values };
+            parametric = { template: doc.id, params: values };
           }
           // 快照也走同一套校验：模型库的特征树与自由建模时必须同构
           features = normalizeFeatures(buildModelFeatures(libraryId, parametric?.params), 'features');
@@ -485,6 +488,11 @@ export function applyOps(document, ops) {
           if (scale < 0.01 || scale > 100) throw new OpsError('scale 允许范围 0.01 ~ 100');
           element.scale = scale;
         }
+        if (op.joints !== undefined) {
+          if (!Array.isArray(op.joints)) throw new OpsError('joints 必须为数组');
+          assertStaticSolid(element, '设置装配连接');
+          element.assemblyJoints = op.joints;
+        }
         next.elements.push(element);
         applied.push(parametric
           ? `新增参数化造型「${element.name}」（模型 ${parametric.template}，参数 ${Object.entries(parametric.params).map(([key, value]) => `${key}=${value}`).join(' ')}）`
@@ -494,6 +502,26 @@ export function applyOps(document, ops) {
 
       /* ---------- 参数化：改模板参数，整组尺寸联动重建 ---------- */
 
+      case 'setJoints': {
+        const element = resolveSolid(next, op.target);
+        assertStaticSolid(element, '设置装配连接');
+        if (!Array.isArray(op.joints)) throw new OpsError('setJoints 需要完整 joints 数组');
+        next.elements[next.elements.indexOf(element)] = { ...element, assemblyJoints: op.joints };
+        applied.push(`更新「${element.name}」的 ${op.joints.length} 个连接`);
+        break;
+      }
+      case 'detachParams': {
+        const element = resolveSolid(next, op.target);
+        if (!element.parametric) throw new OpsError('目标没有参数化绑定');
+        if (Object.keys(element.formulas ?? {}).some((key) => key.startsWith('param.'))) {
+          throw new OpsError('先解除参数公式，再断开模板');
+        }
+        const features = normalizeFeatures(buildParametricFeatures(element.parametric), 'features');
+        const { parametric, ...rest } = element;
+        next.elements[next.elements.indexOf(element)] = { ...rest, primitive: { kind: 'solid', features } };
+        applied.push(`已保留当前造型并断开「${element.name}」模板参数`);
+        break;
+      }
       case 'setParams': {
         const element = resolveSolid(next, op.target);
         if (!element.parametric) {
@@ -776,6 +804,13 @@ export function applyOps(document, ops) {
     }
   }
 
+  const original = new Set(document.elements);
+  next.elements = next.elements.map((element) => {
+    if (original.has(element) || element.assemblyJoints === undefined) return element;
+    if (element.primitive?.kind !== 'solid') throw new OpsError('装配只适用于特征树');
+    const { features, joints } = solveJoints(element.primitive.features, element.assemblyJoints);
+    return { ...element, assemblyJoints: joints, primitive: { ...element.primitive, features: normalizeFeatures(features, 'features') } };
+  });
   return { document: next, applied };
 }
 
@@ -792,6 +827,8 @@ export function summarizeOps(ops) {
       addSolid: '造型',
       addDecal: '贴花',
       setParams: '改参数',
+      detachParams: '断开模板参数',
+      setJoints: '装配连接',
       setDimensions: '改尺寸',
       setConstraints: '设约束',
       addFeature: '加特征',

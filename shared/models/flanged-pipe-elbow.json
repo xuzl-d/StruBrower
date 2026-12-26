@@ -2,6 +2,20 @@
   "id": "flanged-pipe-elbow",
   "name": "双法兰 90° 弯管",
   "summary": "两端带六孔法兰的弯管，中心线弯曲半径 350 mm，管道贯通。适合测试曲线扫掠、布尔内孔和端面安装。",
+  "params": [
+    {
+      "key": "width",
+      "label": "弯管总宽（等比）",
+      "unit": "length",
+      "default": 0.5125,
+      "min": 0.25,
+      "max": 1.5,
+      "step": 0.005
+    }
+  ],
+  "bindings": {
+    "model.scale": "width / 0.5125"
+  },
   "features": [
     {
       "id": "bend",

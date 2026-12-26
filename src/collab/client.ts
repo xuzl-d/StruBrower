@@ -38,7 +38,7 @@ export class CollabClient {
   ) {}
 
   get online(): boolean {
-    return this.socket?.readyState === WebSocket.OPEN;
+    return Boolean(this.clientId) && this.socket?.readyState === WebSocket.OPEN;
   }
 
   connect(): void {
@@ -61,11 +61,13 @@ export class CollabClient {
     this.socket = socket;
     socket.addEventListener('open', () => {
       this.retries = 0;
-      this.handlers.onStatus('online');
+      this.clientId = '';
     });
-    socket.addEventListener('message', (event) => this.dispatch(event.data));
+    socket.addEventListener('message', (event) => { if (this.socket === socket) this.dispatch(event.data); });
     socket.addEventListener('close', () => {
-      if (this.socket === socket) this.socket = null;
+      if (this.socket !== socket) return;
+      this.socket = null;
+      this.clientId = '';
       if (this.stopped) return;
       this.handlers.onStatus('offline');
       this.scheduleReconnect();
@@ -132,6 +134,7 @@ export class CollabClient {
     }
     if (message.type === 'hello' && message.document && typeof message.rev === 'number') {
       this.clientId = message.clientId ?? '';
+      this.handlers.onStatus('online');
       this.handlers.onHello({
         rev: message.rev,
         document: message.document,

@@ -713,6 +713,8 @@ export interface AiApplyResult {
 }
 
 export interface AiDraft {
+  messageIds?: string[];
+  stale?: boolean;
   id: string;
   version: number;
   baseRev: number;
@@ -884,7 +886,7 @@ export function createAiApi(baseUrl = '') {
       });
     },
     async conversation(conversationId: string) {
-      return request<{ conversation: AiConversation }>(baseUrl, `/api/ai/conversations/${conversationId}`);
+      return request<{ conversation: AiConversation; recovery?: AiDraft }>(baseUrl, `/api/ai/conversations/${conversationId}`);
     },
     async renameConversation(conversationId: string, title: string) {
       return request<{ conversation: AiConversation }>(baseUrl, `/api/ai/conversations/${conversationId}`, {
@@ -1107,9 +1109,9 @@ export function createAiApi(baseUrl = '') {
       });
     },
 
-    async previewDraft(projectId: string, ops: AiPlan['ops'], baseRev: number, draft?: AiDraft | null) {
+    async previewDraft(projectId: string, ops: AiPlan['ops'], baseRev: number, draft?: AiDraft | null, conversationId?: string | null, messageId?: string | null) {
       return request<AiDraft>(baseUrl, `/api/projects/${projectId}/ai/draft`, {
-        method: 'POST', body: { ...sessionBody({ draft }), ops, baseRev },
+        method: 'POST', body: { ...sessionBody({ draft }), ops, baseRev, conversationId, messageId },
       });
     },
     async inspectDraft(projectId: string, draft: AiDraft, views: AiInspectView[]) {

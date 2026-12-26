@@ -1,3 +1,4 @@
+import { createDraftStore, DRAFT_BYTES } from './ai/drafts.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -58,7 +59,7 @@ const STARTED_AT = new Date().toISOString();
 // 重接口限流：进程内计数；多实例需要换成共享计数（见 docs/MULTI_INSTANCE.md）
 const stepLimiter = createRateLimiter({ limit: Number(process.env.STRU_STEP_RATE_LIMIT ?? 6) });
 const aiLimiter = createRateLimiter({ limit: Number(process.env.STRU_AI_RATE_LIMIT ?? 30) });
-const draftLimiter = createRateLimiter({ limit: 60 });
+const draftLimiter = createRateLimiter({ limit: Number(process.env.STRU_DRAFT_RATE_LIMIT ?? 60) });
 const DATA_DIR = process.env.STRU_DATA_DIR ?? path.join(ROOT, 'server', 'data');
 const DB_FILE = process.env.STRU_DB ?? path.join(DATA_DIR, 'strubrowser.db');
 const SECRET = loadSecret(path.join(DATA_DIR, 'secret'));
@@ -557,34 +558,18 @@ function saveAssistantMessage(session, { reply, ops, summary, error, model, ms, 
   });
 }
 
-const aiDrafts = new Map();
-const DRAFT_TTL = 30 * 60 * 1000;
-const DRAFT_BYTES = 96 * 1024 * 1024;
+const aiDrafts = createDraftStore(store.db);
 
 function projectDraft(projectId, userId, body, stored) {
   if (!body.draftId) return null;
   const draft = aiDrafts.get(body.draftId);
-  if (!draft || draft.projectId !== projectId || draft.userId !== userId || Date.now() - draft.updatedAt > DRAFT_TTL) {
+  if (!draft || draft.projectId !== projectId || draft.userId !== userId) {
     throw new HttpError(404, '建模草稿已过期，请从项目当前版本重新生成');
   }
   if (stored.rev !== draft.baseRev || draft.version !== body.draftVersion) {
     throw new HttpError(409, '项目或草稿已更新，请从最新版本继续');
   }
   return draft;
-}
-
-function storeDraft(draft) {
-  aiDrafts.delete(draft.id);
-  for (const [id, current] of aiDrafts) {
-    if (Date.now() - current.updatedAt > DRAFT_TTL) aiDrafts.delete(id);
-  }
-  let bytes = [...aiDrafts.values()].reduce((sum, item) => sum + item.bytes, draft.bytes);
-  for (const [id, current] of aiDrafts) {
-    if (bytes <= DRAFT_BYTES && aiDrafts.size < 24) break;
-    aiDrafts.delete(id);
-    bytes -= current.bytes;
-  }
-  aiDrafts.set(draft.id, draft);
 }
 
 function geometryRecorder(draft) {
@@ -1350,7 +1335,13 @@ async function handleApi(ctx) {
     if (method === 'GET') {
       conversationFor(conversationId, user.id, 'read');
       const full = store.getConversation(conversationId);
-      return sendJson(res, 200, { conversation: { ...full, usage: conversationUsage(full) } });
+      const draft = aiDrafts.forConversation(user.id, conversationId);
+      const recovery = draft ? {
+        id: draft.id, version: draft.version, baseRev: draft.baseRev, document: draft.document,
+        geometry: draft.geometry, applied: draft.applied, messageIds: draft.messageIds,
+        stale: store.getDocument(full.projectId)?.rev !== draft.baseRev,
+      } : undefined;
+      return sendJson(res, 200, { conversation: { ...full, usage: conversationUsage(full) }, recovery });
     }
     if (method === 'PATCH') {
       conversationFor(conversationId, user.id, 'read');
@@ -1636,7 +1627,10 @@ async function handleApi(ctx) {
     if (!stored) throw new HttpError(404, '项目文档不存在');
     if (action === 'discard') {
       const draft = aiDrafts.get(body.draftId);
-      if (draft?.projectId === projectId && draft.userId === user.id) aiDrafts.delete(draft.id);
+      if (draft?.projectId === projectId && draft.userId === user.id) {
+        if (draft.version !== body.draftVersion) throw new HttpError(409, '草稿已更新');
+        aiDrafts.delete(draft.id);
+      }
       return sendJson(res, 200, { ok: true });
     }
     const previous = projectDraft(projectId, user.id, body, stored);
@@ -1661,7 +1655,12 @@ async function handleApi(ctx) {
       const ids = previous.ids.length || focus.length
         ? [...new Set([...previous.ids, ...focus])]
         : previous.document.elements.slice(0, 30).map((element) => element.id);
-      const shots = kernel.captureDraftGeometry(previous.document, ids, views);
+      let shots;
+      try {
+        shots = kernel.captureDraftGeometry(previous.document, ids, views);
+      } catch (error) {
+        throw new HttpError(400, error.message);
+      }
       previous.shots = shots;
       previous.verified = false;
       previous.evidenceVersion += 1;
@@ -1698,14 +1697,23 @@ async function handleApi(ctx) {
     if (store.getDocument(projectId)?.rev !== body.baseRev || (previous && aiDrafts.get(previous.id) !== previous)) {
       throw new HttpError(409, '项目或草稿已更新，请从最新版本继续');
     }
+    const conversationId = previous?.conversationId ?? body.conversationId;
+    if (conversationId) {
+      const conversation = conversationFor(conversationId, user.id, 'write');
+      if (conversation.projectId !== projectId) throw new HttpError(400, '草稿会话不属于当前项目');
+      if (!previous && aiDrafts.forConversation(user.id, conversationId)) throw new HttpError(409, '已有草稿，请重新打开会话');
+    }
+    const messageIds = [...(previous?.messageIds ?? [])];
+    if (typeof body.messageId === 'string') messageIds.push(body.messageId.slice(0, 100));
     const draft = {
+      conversationId, messageIds,
       id: previous?.id ?? randomUUID(),
       version: (previous?.version ?? 0) + 1, projectId, userId: user.id,
       baseRev: body.baseRev, ids, bytes, document: result.document, geometry,
       applied: [...(previous?.applied ?? []), ...result.applied],
       geometryQueries: [], shots: [], evidenceVersion: 0, updatedAt: Date.now(),
     };
-    storeDraft(draft);
+    aiDrafts.save(draft);
     return sendJson(res, 200, {
       id: draft.id, version: draft.version, baseRev: draft.baseRev,
       document: draft.document, applied: result.applied, geometry,

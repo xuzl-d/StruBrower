@@ -49,7 +49,7 @@ import { createId } from './bim/id';
 import { loadViewSettings, saveViewSettings } from './settings';
 import type { ViewSettings } from './settings';
 import { createDemoProject, createProject, nextElementName } from './bim/template';
-import { solidFeaturesOf } from './bim/parametric';
+import { buildParametricFeatures, solidFeaturesOf } from './bim/parametric';
 import { SOLID_TEMPLATES } from './bim/solidTemplates';
 import type {
   BimElement,
@@ -77,7 +77,9 @@ import type { AuthUser } from './data';
 import type { ProjectRepository } from './data/repository';
 import { CollabClient } from './collab/client';
 import type { CollabStatus, CollabUser } from './collab/client';
-import { applyDocumentDiff, diffDocuments } from './collab/diff';
+import { useRecovery } from './data/recovery';
+import { reconcilePatch, reconnectAction } from './collab/pending';
+import { diffDocuments } from './collab/diff';
 import { loadStepImporter } from './occtImport';
 import { fetchServerStepMesh } from './step/convert';
 import {
@@ -199,6 +201,9 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
   const [project, setProject] = useState<ProjectDocument>(() => createProject());
   const projectRef = useRef(project);
   projectRef.current = project;
+  const pendingPatch = useRef<ProjectDocument | null>(null);
+  const conflictRef = useRef(conflictRev);
+  conflictRef.current = conflictRev;
   const lastSavedRef = useRef<ProjectDocument | null>(null);
   /** 本端刚刚通过 HTTP 写入的 rev（如 AI 应用）：doc 广播回声按它识别，避免清空撤销栈。 */
   const lastLocalRevRef = useRef<number | null>(null);
@@ -219,6 +224,8 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
   // 与 history 同步的 ref：键盘连按 Ctrl+Z 时不会读到上一帧的旧栈
   const historyRef = useRef<History<ProjectDocument>>(emptyHistory());
   const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving'>('saved');
+  const recovery = useRecovery(hydrated && mode === 'server' ? user?.id : undefined, project,
+    saveState === 'saved' && conflictRev === null);
   const [zoomAllRequest, setZoomAllRequest] = useState(0);
   /** 特征树编辑器：只对造型实体（primitive.kind === 'solid'）开放 */
   const [solidEdit, setSolidEdit] = useState<{
@@ -537,38 +544,64 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
       stop();
       return;
     }
+    const confirmRevision = (rev: number) => {
+      repository.adoptRevision?.(project.id, rev);
+      setSummaries((list) => list.map((item) => item.id === project.id ? { ...item, rev } : item));
+    };
     const client = new CollabClient(project.id, token, {
-      onStatus: (status) => setCollabStatus(status),
+      onStatus: (status) => {
+        setCollabStatus(status);
+        if (status === 'offline' && pendingPatch.current) {
+          pendingPatch.current = null;
+          setSaveState('dirty');
+        }
+      },
       onHello: ({ rev, document, users }) => {
-        repository.adoptRevision?.(project.id, rev);
         setCollabUsers(users);
-        // 本地没有未保存修改时，采用服务端快照，保证加入房间时状态一致
-        if (projectRef.current === lastSavedRef.current) {
-          const normalized = normalizeExternal(document);
-          setProject(normalized);
-          projectRef.current = normalized;
-          lastSavedRef.current = normalized;
+        const remote = normalizeExternal(document);
+        const saved = lastSavedRef.current;
+        const action = saved ? reconnectAction(saved, projectRef.current, remote) : 'adopt';
+        if (action === 'conflict') {
+          conflictRef.current = rev;
+          setConflictRev(rev);
+          setSaveState('dirty');
+          return;
+        }
+        confirmRevision(rev);
+        setConflictRev(null);
+        conflictRef.current = null;
+        lastSavedRef.current = remote;
+        if (action === 'resend') {
+          syncLocalChange();
+        } else {
+          setProject(remote);
+          projectRef.current = remote;
+          setSaveState('saved');
         }
       },
       onPatch: ({ rev, diff, self }) => {
-        repository.adoptRevision?.(project.id, rev);
-        // 自己发出的补丁服务端也会回显：本地已经应用过，只需同步 rev。
-        // 若把回显再应用一遍，会用旧快照覆盖本地后续编辑，并把撤销栈清空（表现为 Ctrl+Z 失效）。
-        if (self) {
-          setSaveState('saved');
+        const saved = lastSavedRef.current;
+        if (!saved || conflictRef.current !== null) {
+          if (self) pendingPatch.current = null;
           return;
         }
-        setProject((current) => {
-          const next = normalizeExternal(applyDocumentDiff(current, diff));
+        confirmRevision(rev);
+        const { current, confirmed, outstanding } = reconcilePatch(
+          saved, projectRef.current, pendingPatch.current, diff, self,
+        );
+        pendingPatch.current = outstanding;
+        const next = self ? projectRef.current : normalizeExternal(current);
+        if (!self) {
+          setProject(next);
           projectRef.current = next;
-          lastSavedRef.current = next;
-          return next;
-        });
-        resetHistory();
-        setSaveState('saved');
+          resetHistory();
+        }
+        lastSavedRef.current = current === confirmed ? next : confirmed;
+        if (current === confirmed && !outstanding) setSaveState('saved');
+        else if (!outstanding) syncLocalChange();
       },
       onDocument: ({ rev, document }) => {
-        repository.adoptRevision?.(project.id, rev);
+        confirmRevision(rev);
         // 本端刚写入的 rev（AI 应用等）已经应用到本地，跳过回声以保留撤销栈
         if (lastLocalRevRef.current === rev) {
           setSaveState('saved');
@@ -583,15 +616,24 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
           setSaveState('saved');
           setMessage(`模型已更新（rev ${rev}）`);
         } else {
+          conflictRef.current = rev;
+          setConflictRev(rev);
           setMessage('其他成员修改了模型；本地还有未保存修改，请先保存或重新加载');
         }
       },
       onPresence: setCollabUsers,
-      onError: (text) => setMessage(text),
+      onError: (text) => {
+        if (pendingPatch.current) {
+          pendingPatch.current = null;
+          setSaveState('dirty');
+        }
+        setMessage(text);
+      },
     });
     client.connect();
     collabRef.current = client;
     return () => {
+      pendingPatch.current = null;
       client.disconnect();
       if (collabRef.current === client) collabRef.current = null;
       setCollabStatus('offline');
@@ -603,13 +645,16 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
   useEffect(() => {
     if (!repository || !hydrated) return;
     if (mode === 'server' && !user) return;
-    if (collabRef.current?.online) return;
+    if (collabRef.current?.online || conflictRev !== null) return;
     if (project === lastSavedRef.current) return;
     setSaveState('dirty');
     const timer = window.setTimeout(() => {
+      if (collabRef.current?.online || projectRef.current !== project) return;
       setSaveState('saving');
       void repository.save(project).then(async () => {
+        if (projectRef.current.id !== project.id || collabRef.current?.online) return;
         lastSavedRef.current = project;
+        if (projectRef.current !== project) return;
         setSaveState('saved');
         setConflictRev(null);
         setSummaries(await repository.list());
@@ -626,7 +671,7 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
       });
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [project, repository, hydrated, mode, user]);
+  }, [project, repository, hydrated, mode, user, collabStatus, conflictRev]);
 
   useEffect(() => {
     if (!repository || !hydrated) return;
@@ -743,14 +788,7 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
     pushHistory(current);
     setProject(linked);
     projectRef.current = linked;
-    const client = collabRef.current;
-    if (client?.online) {
-      const diff = diffDocuments(current, linked);
-      if (diff && client.sendPatch(diff)) {
-        lastSavedRef.current = linked;
-        setSaveState('saved');
-      }
-    }
+    syncLocalChange();
     let note = '';
     if (report.updates.length) {
       note += ` · 联动更新 ${report.updates.length} 项参数`;
@@ -764,13 +802,12 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
     if (!canEdit) return;
     const result = undoHistory(historyRef.current, projectRef.current, HISTORY_LIMIT);
     if (!result) return;
-    const before = projectRef.current;
     const previous = result.value;
     writeHistory(result.history);
     setProject(previous);
     projectRef.current = previous;
     setSelection((current) => current.filter((id) => previous.elements.some((element) => element.id === id)));
-    syncLocalChange(before, previous);
+    syncLocalChange();
     setMessage('已撤销');
   }
 
@@ -778,24 +815,34 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
     if (!canEdit) return;
     const result = redoHistory(historyRef.current, projectRef.current, HISTORY_LIMIT);
     if (!result) return;
-    const before = projectRef.current;
     const next = result.value;
     writeHistory(result.history);
     setProject(next);
     projectRef.current = next;
     setSelection((current) => current.filter((id) => next.elements.some((element) => element.id === id)));
-    syncLocalChange(before, next);
+    syncLocalChange();
     setMessage('已重做');
   }
 
-  /** 撤销/重做等绕过 commit 的本地改动，在协作在线时也要广播补丁 */
-  function syncLocalChange(before: ProjectDocument, after: ProjectDocument) {
+  function syncLocalChange() {
     const client = collabRef.current;
-    if (!client?.online) return;
-    const diff = diffDocuments(before, after);
-    if (diff && client.sendPatch(diff)) {
-      lastSavedRef.current = after;
+    const saved = lastSavedRef.current;
+    const current = projectRef.current;
+    if (!client?.online || !saved || conflictRef.current !== null) {
+      setSaveState('dirty');
+      return;
+    }
+    if (pendingPatch.current) return;
+    const diff = diffDocuments(saved, current);
+    if (!diff) {
+      lastSavedRef.current = current;
       setSaveState('saved');
+    } else if (client.sendPatch(diff)) {
+      pendingPatch.current = current;
+      setSaveState('saving');
+    } else {
+      setSaveState('dirty');
+      setMessage('补丁发送失败，可按 Ctrl+S 重试');
     }
   }
 
@@ -1738,7 +1785,7 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
    * 从模型库放置一个造型构件：落到当前标高，避开已有构件；
    * 带参数的模型（支架）落完直接打开特征树，宽 / 高当场能调。
    */
-  function placeLibraryTemplate(templateId: string) {
+  function placeLibraryTemplate(templateId: string, params?: Record<string, number>) {
     const template = SOLID_TEMPLATES.find((item) => item.id === templateId);
     if (!template) return;
     if (!canEdit) {
@@ -1747,10 +1794,10 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
     }
     const levelId = activeLevelId || projectRef.current.levels[0]?.id;
     if (!levelId) return;
-    const features = template.build();
     const parametric: ParametricModel | undefined = template.parametric
-      ? { template: template.parametric.template, params: { ...template.parametric.params } }
+      ? { template: template.parametric.template, params: { ...template.parametric.params, ...params } }
       : undefined;
+    const features = parametric ? buildParametricFeatures(parametric) : template.build();
     // 落点让位：原点 6 m 内已有造型构件时沿 +X 排开，免得新模型直接叠在旧模型身上
     const occupied = projectRef.current.elements
       .filter((element): element is MeshInstance => element.category === 'mesh')
@@ -2217,6 +2264,20 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
     setMessage(`已打开项目「${loaded.name}」`);
   }
 
+  async function recoverProject() {
+    if (!repository || !recovery.backup) return;
+    const source = recovery.backup.document;
+    const copy = { ...source, id: createId(), updatedAt: new Date().toISOString(), name: source.name.slice(0, 60) + '（恢复副本）' };
+    try {
+      await repository.save(copy);
+      await recovery.discard();
+      setSummaries(await repository.list());
+      await openProject(copy.id);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '恢复失败');
+    }
+  }
+
   async function createNewProject() {
     if (!repository) return;
     const name = window.prompt('新项目名称', '未命名项目')?.trim();
@@ -2324,7 +2385,8 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
   async function saveNow() {
     if (!repository) return;
     if (collabRef.current?.online) {
-      setMessage('协作会话已实时同步，无需手动保存');
+      syncLocalChange();
+      setMessage(pendingPatch.current ? '等待服务器确认保存' : projectRef.current === lastSavedRef.current ? '所有修改已保存' : '存在未保存修改');
       return;
     }
     if (projectRef.current === lastSavedRef.current) {
@@ -2597,6 +2659,15 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
         </div>
       ) : null}
 
+      {recovery.backup && <div className="conflict-bar">
+        <span>发现未确认的本地编辑 · {new Date(recovery.backup.timestamp).toLocaleString()}</span>
+        <div className="conflict-actions">
+          <button disabled={saveState !== 'saved'} onClick={() => void recoverProject()}>恢复为新项目</button>
+          <button onClick={() => downloadFile('未保存项目.json', JSON.stringify(recovery.backup?.document), 'application/json')}>导出备份</button>
+          <button onClick={() => void recovery.discard().catch(() => setMessage('清理备份失败'))}>移除备份</button>
+        </div>
+      </div>}
+      {recovery.failed && saveState !== 'saved' && <div className="conflict-bar">本地备份不可用，请等待服务器确认保存后再退出</div>}
       {conflictRev !== null ? (
         <div className="conflict-bar">
           <span>⚠ 服务端文档已被其他会话修改（rev {conflictRev}）。</span>
@@ -3054,6 +3125,11 @@ export default function App({ initialAccountSection }: { initialAccountSection?:
           viewport={aiViewport}
           onDockChange={setAiDockWidth}
           onApplied={(document, rev, previous) => {
+            if (projectRef.current !== lastSavedRef.current) {
+              setConflictRev(rev);
+              setMessage('AI 已提交，保留当前未保存的编辑，请核对版本');
+              return;
+            }
             pushHistory(previous);
             lastLocalRevRef.current = rev;
             repository?.adoptRevision?.(project.id, rev);

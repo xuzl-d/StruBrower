@@ -2,6 +2,20 @@
   "id": "pavilion-oct",
   "name": "八角攒尖亭",
   "summary": "同上，平面换八角：柱、额枋、斗拱、屋面、戗脊全部按 8 边重排",
+  "params": [
+    {
+      "key": "height",
+      "label": "亭总高（等比）",
+      "unit": "length",
+      "default": 6.0781,
+      "min": 3,
+      "max": 12,
+      "step": 0.01
+    }
+  ],
+  "bindings": {
+    "model.scale": "height / 6.0781"
+  },
   "features": [
     {
       "id": "pv-base",

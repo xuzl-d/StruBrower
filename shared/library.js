@@ -202,6 +202,26 @@ export function applyModelBindings(doc, features, params) {
       issues.push(`绑定「${path}」无法求值：${result.error}`);
       continue;
     }
+    // 根坐标系等比缩放保持组内特征不变，阵列中心和步距与零件同步移动。
+    if (path === 'model.scale') {
+      const k = result.value;
+      if (!(k > 0)) issues.push('模型比例必须为正');
+      else if (k !== 1) {
+        const scale = (v) => Array.isArray(v) ? v.map((x) => x * k) : v * k;
+        element.primitive.features = element.primitive.features.map((feature) => {
+          const next = { ...feature, scale: scale(feature.scale ?? 1) };
+          if (feature.translate) next.translate = scale(feature.translate);
+          if (feature.pattern) {
+            next.pattern = { ...feature.pattern };
+            for (const key of ['step', 'center']) {
+              if (feature.pattern[key]) next.pattern[key] = scale(feature.pattern[key]);
+            }
+          }
+          return next;
+        });
+      }
+      continue;
+    }
     const before = element;
     element = writeDimension(element, path, result.value);
     if (element === before) issues.push(`绑定「${path}」没有落到任何可写字段上`);

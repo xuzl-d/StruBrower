@@ -2,6 +2,32 @@
   "id": "football",
   "name": "缝制足球（真几何皮革）",
   "summary": "32 块皮革逐片缝成的球：12 块黑五边形 + 20 块白六边形，每块都是独立的加厚球面壳，块间留真实空隙，缝底是内胆球；缝会随光照变深浅，不是贴图",
+  "params": [
+    {
+      "key": "diameter",
+      "label": "球体直径",
+      "unit": "length",
+      "default": 0.24,
+      "min": 0.16,
+      "max": 0.32,
+      "step": 0.005
+    },
+    {
+      "key": "seam",
+      "label": "皮革缝宽",
+      "unit": "length",
+      "default": 0.0024,
+      "min": 0.001,
+      "max": 0.004,
+      "step": 0.0001
+    }
+  ],
+  "bindings": {
+    "f1.radius": "diameter / 2",
+    "f1.seam": "seam",
+    "f1.thickness": "diameter * 0.014",
+    "f1.bulge": "diameter * 0.01120833333333"
+  },
   "features": [
     {
       "id": "fb-01",

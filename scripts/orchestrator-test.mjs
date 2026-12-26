@@ -104,9 +104,12 @@ const stub = http.createServer((req, res) => {
       };
     } else if (system.includes('零件 Agent') || system.includes('贴合件 Agent')) {
       const id = partIdOf(payload);
-      reply = { features: id.startsWith('wheel') ? cannedFeatures.wheel : id === 'mirror' ? cannedFeatures.mirror : cannedFeatures.body };
+      reply = {
+        features: id.startsWith('wheel') ? cannedFeatures.wheel : id === 'mirror' ? cannedFeatures.mirror : cannedFeatures.body,
+        anchors: [{ name: '安装点', at: id === 'body' ? [1.3, 0, 0.34] : [0, 0, 0] }],
+      };
     } else if (system.includes('拼接 Agent')) {
-      reply = { placements: [{ part: 'body' }, { part: 'wheel-front', translate: [1.3, 0, 0.34] }, { part: 'mirror', translate: [0.72, 0.78, 1.02] }] };
+      reply = { placements: [{ part: 'body' }, { part: 'wheel-front', attach: { from: '安装点', to: '安装点' } }, { part: 'mirror', translate: [0.72, 0.78, 1.02] }] };
     } else {
       reply = { ok: true };
     }
@@ -122,6 +125,8 @@ const stubConfig = {
 };
 const viaStub = await planAssembly({ config: stubConfig, message: '建一台车', document: emptyDoc });
 check('桩服务全链路产出唯一 addSolid', viaStub.ops.length === 1 && viaStub.ops[0].op === 'addSolid');
+check('使用父子局部锚点自动摆放', viaStub.ops[0].joints?.length === 1
+  && viaStub.ops[0].features.find((f) => f.id === 'part-wheel-front').translate[0] === 1.3);
 check('桩服务拆出 3 个零件', viaStub.assembly.report.parts.length === 3, viaStub.assembly.report.parts.map((item) => item.id));
 check('每类角色都被调用', roleCalls.length >= 5, roleCalls.length);
 check('角色请求不带 tools（纯 JSON 子任务）', roleCalls.every((payload) => !payload.tools));

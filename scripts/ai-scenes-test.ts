@@ -73,10 +73,10 @@ function checkScene(id: string, document: ProjectDocument, features: SolidFeatur
       assert.deepEqual([first, second, third, fourth], [Infinity, Infinity, Infinity, Infinity], '四孔均为贯通孔');
       assert.ok(middle < 0.025, '加孔前中间位置有实体');
       const target = document.elements[0].id;
-      const edit = applyOps(document, [-0.032, 0.032].map((y, index) => ({
+      const edit = applyOps(document, [{ op: 'detachParams', target }, ...[-0.032, 0.032].map((y, index) => ({
         op: 'addFeature', target,
         feature: { id: `extra-hole-${index}`, mode: 'cut', translate: [0, y, 0.004], shape: { shape: 'cylinder', radius: 0.0045, height: 0.02 } },
-      }))).document as ProjectDocument;
+      }))]).document as ProjectDocument;
       assert.equal(edit.elements[0].id, target, '续改保留构件 ID');
       assert.deepEqual(distances(edit, plateHoles([-0.06, 0, 0.06])), Array(6).fill(Infinity));
       break;

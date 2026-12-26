@@ -10,10 +10,11 @@
  *  4. 拼接 Agent：只看包围盒 / 射线 / 接触关系，决定 translate / rotate / scale / mirror / array；
  *  5. 合并器：校验预算、包 group、套变换、排切除，输出唯一 addSolid，再 dry-run 一次。
  *
- * 关键点：位置与接缝只由拼接 Agent 决定；零件内部几何只由零件 Agent 决定。
+ * 关键点：规划阶段指定父件，拼接阶段可选局部锚点，程序计算位置并校验真实接缝。
  * 几何能力来自 scripts/lib/{query,assembly}.ts（server/ai/kernel.js 按需打包），
  * 与离线 CLI、浏览器渲染用的是同一套内核，不另写一份估算逻辑。
  */
+import { solveJoints } from './joints.js';
 import { normalizeInspect } from './inspect.js';
 import { buildRoleContext } from './role-context.js';
 import { loadGeometryKernel } from './kernel.js';
@@ -66,7 +67,8 @@ const PLANNER_SYSTEM = `你是「拆件规划 Agent」。把用户的建模需�
 5. 切除类零件（要切到别的零件的孔/槽）不要单列成零件，写进 brief 里由合并器的顶层 cuts 处理。
 6. group 最多嵌套 2 层，合并器会为每个零件包一层，因此零件内部最多再嵌一层 group。
 7. 贴合件不要试图靠"先做个方块再挪过去"解决：它会在第二阶段拿到主体曲面采样点后单独生成。
-8. 材质名只能从预设里选：${MATERIALS}。`;
+8. 按装配顺序列出，每件 brief 给出尺寸、局部安装点名称及位置。除主体外用 attachTo 指向前面直接接触的父件，例如底座→支柱→关节→机头，禁止把所有子件都连到底座。确实独立的零件用 free:true。
+9. 材质名只能从预设里选：${MATERIALS}。`;
 
 const PART_SYSTEM = `你是「零件 Agent」。只负责**一个零件**在**自己局部坐标系**里的几何，输出一个 JSON 对象。你不知道、也不要猜整车位置。
 
@@ -97,6 +99,7 @@ const PLACEMENT_SYSTEM = `你是「拼接 Agent」。只决定每个零件的**�
 {"placements":[{"part":"body"},{"part":"wheel","translate":[x,y,z],"rotate":[rx,ry,rz],"scale":1,"mirror":{"axis":"y","center":[0,0,0]}}],"cuts":[],"note":"…"}
 字段说明：
 - part 必填，必须是清单里的 id；不写 translate 就是单位变换（主体通常保持不动）。
+- 接触件优先在 placement 中写 attach:{"from":"底面","to":"安装面"}，分别是本件与计划中父件的真实 anchors 名，程序会精确求解 translate。不要臆造锚点。
 - rotate 是度，顺序 X→Y→Z；scale 是正数或三个正数。
 - mirror 与 array 互斥（group 只有一条 pattern），二选一：
   mirror:{axis:'x'|'y'|'z',center:[x,y,z]}（保留原件 + 镜像件，适合左右对称件）；
@@ -155,7 +158,8 @@ function stripIdentity(features) {
 
 /** 规划 Agent 的产物一律重新洗一遍：id、配额、类型都不信模型 */
 function normalizePlan(raw, opt) {
-  const list = Array.isArray(raw?.parts) ? raw.parts.slice(0, opt.maxParts) : [];
+  const list = Array.isArray(raw?.parts) ? raw.parts : [];
+  if (list.length > opt.maxParts) throw new Error(`最多 ${opt.maxParts} 个零件，请合并相关的小零件`);
   const seen = new Set();
   const parts = [];
   for (const item of list) {
@@ -172,15 +176,22 @@ function normalizePlan(raw, opt) {
       brief: clip(item.brief ?? '', 300),
       quota: clampInt(item.quota, 1, 32, 8),
       material: typeof item.material === 'string' && item.material.trim() ? item.material.trim().slice(0, 40) : undefined,
+      free: item.free === true && kind === 'independent',
       attachTo: typeof item.attachTo === 'string' ? item.attachTo.trim() : undefined,
     });
   }
-  if (!parts.length) throw new Error('规划 Agent 没给出可用的零件清单');
+  if (parts.length !== list.length) throw new Error('零件 ID 无效或重复，请使用唯一英文 ID');
+  if (parts.length < 2) throw new Error('分零件建模至少需要两个零件');
   parts[0].kind = 'body';
   parts[0].attachTo = undefined;
   for (const part of parts.slice(1)) {
     if (part.kind === 'body') part.kind = 'independent';
-    if (part.kind === 'conforming' && (!part.attachTo || !seen.has(part.attachTo))) part.attachTo = parts[0].id;
+    if (part.free) { part.attachTo = undefined; continue; }
+    part.attachTo ||= parts[0].id;
+    const parent = parts.slice(0, parts.indexOf(part)).find((other) => other.id === part.attachTo);
+    if (!parent || (part.kind === 'conforming' && parent.kind === 'conforming')) {
+      throw new Error(`「${part.id}」的 attachTo 必须是已规划的可用父件`);
+    }
   }
   // 预算：quota 之和 + 每个零件的 group 外壳 ≤ budgetTotal，超了按比例收紧
   const room = Math.max(8, opt.budgetTotal - parts.length);
@@ -213,7 +224,7 @@ function manifestFrom(raw, planPart, contextPlan) {
   if (Array.isArray(raw?.anchors)) {
     manifest.anchors = raw.anchors.slice(0, 8).map((anchor) => ({
       name: String(anchor?.name ?? '连接点').trim().slice(0, 40) || '连接点',
-      at: vec3(anchor?.at) ?? [0, 0, 0],
+      at: vec3(anchor?.at),
       ...(vec3(anchor?.normal) ? { normal: vec3(anchor.normal) } : {}),
     }));
   }
@@ -233,6 +244,7 @@ function normalizePlacements(raw, ids) {
     const part = String(item.part ?? '').trim();
     if (!ids.has(part) || seen.has(part)) continue;
     const placement = { part };
+    if (item.attach) placement.attach = { from: item.attach.from, to: item.attach.to };
     const translate = vec3(item.translate);
     const rotate = vec3(item.rotate);
     if (translate) placement.translate = translate;
@@ -289,25 +301,6 @@ function errorText(error) {
     ? `（${Object.entries(error.detail).map(([key, value]) => `${key}: ${value}`).join('，')}）`
     : '';
   return `${error instanceof Error ? error.message : String(error)}${detail}`.slice(0, 600);
-}
-
-/**
- * 预算/嵌套冲突的最后一道兜底：按「后加的附属件优先牺牲」逐个移除，直到能合并。
- * 规划 Agent 分的 quota 只是建议，真超了不能让整轮请求失败。
- */
-function fitSpec(spec, mergeAssembly, warnings) {
-  const parts = spec.parts.slice();
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const candidate = { ...spec, parts };
-    try {
-      return { spec: candidate, merged: mergeAssembly(candidate) };
-    } catch (error) {
-      if (parts.length <= 1) throw error;
-      const dropped = parts.pop();
-      warnings.push(`特征预算/嵌套冲突，已移除零件「${dropped.name}」：${clip(errorText(error), 120)}`);
-    }
-  }
-  throw new Error('零件合并反复失败，请减少零件数或降低 maxParts');
 }
 
 /* ------------------------------ 角色脚本（mock / 离线测试） ------------------------------ */
@@ -442,11 +435,11 @@ export async function planAssembly({
 
   /* 1. 拆件 + 分预算 */
   stage('plan', '正在拆分零件、约定命名与材质、分配特征预算…');
-  const plan = normalizePlan(await ask('planner', PLANNER_SYSTEM, [
+  const plan = await askChecked('planner', PLANNER_SYSTEM, [
     plannerBrief,
     `【约束】最多 ${opt.maxParts} 个零件；顶层特征预算 ${opt.budgetTotal}/96（每个零件另占 1 个 group 外壳）。`,
     '只输出拆件计划 JSON。',
-  ].join('\n\n'), prepared.images), opt);
+  ].join('\n\n'), (raw) => normalizePlan(raw, opt), prepared.images);
   const planText = JSON.stringify(plan);
   const conforming = plan.parts.filter((part) => part.kind === 'conforming');
   emit(`拆成 ${plan.parts.length} 个零件（贴合件 ${conforming.length} 个），开始分工建模…`);
@@ -475,29 +468,27 @@ export async function planAssembly({
   if (!baseManifests.length) throw new Error('没有零件 Agent 产出可用几何');
 
   /* 3. 曲面采样：把主体表面交给贴合件 Agent，而不是让它先猜一个方块 */
-  let samples = [];
+  const samples = new Map();
   if (conforming.length) {
     stage('surface', '正在对主体曲面做射线采样，供贴合件按曲面生成…');
-    const bodyId = `part-${baseManifests[0].id}`;
     const surveyOps = mergeAssembly({ name: plan.name, parts: baseManifests, budget: { total: 96 } }).ops;
     const listing = runQueries(surveyOps, [{ type: 'parts', frame: 'root' }]).results[0];
-    const bodyBox = listing?.ok
-      ? (listing.parts ?? []).find((item) => item.id === bodyId) ?? (listing.parts ?? [])[0]
-      : null;
-    if (bodyBox) {
-      const pad = Math.max(0.02, (bodyBox.size?.[0] ?? 1) * 0.02);
-      const span = (from, to) => [from + pad, to - pad];
+    for (const parent of new Set(conforming.map((part) => part.attachTo))) {
+      const bodyId = `part-${parent}`;
+      const box = listing?.ok && listing.parts.find((item) => item.id === bodyId);
+      if (!box) throw new Error(`找不到贴合目标「${parent}」的几何`);
+      const span = (axis, count) => {
+        const pad = (box.max[axis] - box.min[axis]) * 0.02;
+        return [box.min[axis] + pad, box.max[axis] - pad, count];
+      };
       const requests = [
-        { type: 'sample', frame: 'root', part: bodyId, axis: 'z', grid: { a: [...span(bodyBox.min[0], bodyBox.max[0]), 5], b: [...span(bodyBox.min[1], bodyBox.max[1]), 5] } },
-        { type: 'sample', frame: 'root', part: bodyId, axis: 'y', grid: { a: [...span(bodyBox.min[0], bodyBox.max[0]), 5], b: [...span(bodyBox.min[2], bodyBox.max[2]), 3] } },
-        { type: 'sample', frame: 'root', part: bodyId, axis: 'x', grid: { a: [...span(bodyBox.min[1], bodyBox.max[1]), 3], b: [...span(bodyBox.min[2], bodyBox.max[2]), 3] } },
+        { type: 'sample', frame: 'root', part: bodyId, axis: 'z', grid: { a: span(0, 5), b: span(1, 5) } },
+        { type: 'sample', frame: 'root', part: bodyId, axis: 'y', grid: { a: span(0, 5), b: span(2, 3) } },
+        { type: 'sample', frame: 'root', part: bodyId, axis: 'x', grid: { a: span(1, 3), b: span(2, 3) } },
       ];
-      samples = runQueries(surveyOps, requests).results;
-    } else {
-      warnings.push('主体包围盒查询失败，贴合件退回按拆件计划生成（可能无法贴合曲面）');
+      samples.set(parent, runQueries(surveyOps, requests).results);
     }
   }
-  const sampleText = samples.length ? clip(JSON.stringify(samples), 9000) : '（无采样数据）';
 
   stage('conform', conforming.length ? `贴合件 Agent 正在按曲面生成（${conforming.length} 个）…` : '没有贴合件，跳过曲面阶段');
   const conformManifests = conforming.length
@@ -509,27 +500,27 @@ export async function planAssembly({
         `【你负责的贴合件】id=${planPart.id}，名称=${planPart.name}，特征配额=${planPart.quota}，贴合目标=${planPart.attachTo}`,
         `【规格】${planPart.brief}`,
         '【零件 id: ' + planPart.id + '】',
-        `【主体曲面采样（root 局部坐标，米）】${sampleText}`,
+        `【父件曲面采样（父件尚未应用装配变换，米）】${clip(JSON.stringify(samples.get(planPart.attachTo)), 9000)}`,
         '按采样点与法线生成外形，坐标写 root 局部坐标；连接点 at 写安装面中心。',
       ].join('\n\n'), manifestValidator(planPart), prepared.images);
     })).filter(Boolean)
     : [];
 
-  const fitted = fitSpec({
+  const spec = {
     name: plan.name,
     ...(plan.color ? { color: plan.color } : {}),
     parts: [...baseManifests, ...conformManifests],
     budget: { total: opt.budgetTotal, reserved: 0 },
-  }, mergeAssembly, warnings);
-  const spec = fitted.spec;
+  };
   const parts = spec.parts;
   const ids = new Set(parts.map((part) => part.id));
 
   /* 4. 拼接 Agent：只看几何查询，不碰零件内部特征 */
   stage('placement', '正在查询零件包围盒与接缝，交给拼接 Agent 定位置…');
-  const identityOps = fitted.merged.ops;
-  const gapRequests = parts.slice(1).slice(0, 6).map((part) => ({
-    type: 'gap', frame: 'root', a: `part-${parts[0].id}`, b: `part-${part.id}`,
+  const initial = mergeAssembly(spec);
+  const identityOps = initial.ops;
+  const gapRequests = plan.parts.slice(1).filter((part) => part.attachTo).map((part) => ({
+    type: 'gap', frame: 'root', a: `part-${part.attachTo}`, b: `part-${part.id}`,
   }));
   const placementQueries = runQueries(identityOps, [
     { type: 'parts', frame: 'root' },
@@ -537,10 +528,32 @@ export async function planAssembly({
     ...gapRequests,
   ]).results;
   // 每次成功校验都会刷新最终合并结果，最后的报告就取它
-  let merged = fitted.merged;
+  let merged = initial;
   const placementValidator = (raw) => {
     const normalized = normalizePlacements(raw, ids);
-    merged = mergeAssembly({ ...spec, placements: normalized.placements, cuts: normalized.cuts });
+    const joints = [];
+    const anchor = (id, name) => {
+      const matches = parts.find((item) => item.id === id)?.anchors?.filter((item) => item.name === name);
+      if (matches?.length !== 1) throw new Error(`零件 ${id} 缺少唯一的连接点「${name}」`);
+      return matches[0].at;
+    };
+    for (const item of normalized.placements) {
+      if (!item.attach) continue;
+      const parent = plan.parts.find((part) => part.id === item.part)?.attachTo;
+      if (!parent) throw new Error(`零件 ${item.part} 未指定父件`);
+      joints.push({ parent: `part-${parent}`, child: `part-${item.part}`,
+        from: anchor(item.part, item.attach.from), to: anchor(parent, item.attach.to) });
+    }
+    const combine = () => mergeAssembly({ ...spec, placements: normalized.placements, cuts: normalized.cuts });
+    merged = combine();
+    if (joints.length) {
+      const solved = solveJoints(merged.ops[0].features, joints);
+      for (const item of normalized.placements) {
+        if (item.attach) item.translate = solved.features.find((f) => f.id === `part-${item.part}`).translate;
+      }
+      merged = combine();
+      merged.ops[0].joints = joints;
+    }
     return normalized;
   };
   const placementInput = [
@@ -554,12 +567,11 @@ export async function planAssembly({
   let ops = merged.ops;
 
   /* 5. 接缝复核：明显的悬浮再让拼接 Agent 修一轮 */
-  let seamChecks = [];
+  let seamChecks = gapRequests.length ? runQueries(ops, gapRequests).results : [];
   for (let round = 0; round < opt.refinements; round += 1) {
     checkStop();
-    seamChecks = runQueries(ops, gapRequests).results;
-    const floating = seamChecks.filter((item) => item.ok && item.relation === 'gap'
-      && typeof item.distance === 'number' && Number.isFinite(item.distance) && item.distance > 0.05);
+    if (!gapRequests.length) break;
+    const floating = seamChecks.filter((item) => !item.ok || item.relation === 'gap');
     if (!floating.length) break;
     emit(`发现 ${floating.length} 处接缝悬浮，正在让拼接 Agent 复核位置…`);
     placement = await askChecked('placement', PLACEMENT_SYSTEM, [
@@ -569,8 +581,10 @@ export async function planAssembly({
       '只调整相关零件的 translate / rotate / scale，其余保持原值；输出完整 placements JSON。',
     ].join('\n\n'), placementValidator);
     ops = merged.ops;
+    seamChecks = runQueries(ops, gapRequests).results;
   }
-  if (!seamChecks.length) seamChecks = runQueries(ops, gapRequests).results;
+  const failed = seamChecks.filter((item) => !item.ok || item.relation === 'gap');
+  if (failed.length) throw new Error(`装配连接未通过：${clip(JSON.stringify(failed), 900)}`);
 
   /* 6. 唯一 addSolid + 服务端 dry-run */
   stage('merge', '正在校验并合并成唯一一条 addSolid…');
@@ -598,6 +612,10 @@ export async function planAssembly({
   return {
     reply,
     ops,
+    criteria: [
+      `根据用户规格检查整体轮廓、朝向、尺寸和各部件比例：${plan.parts.map((part) => part.name).join('、')}`,
+      ...gapRequests.map(({ a, b }) => `${a} 与 ${b} 相接，间隙不超过 2 mm`),
+    ],
     inspect: normalizeInspect(['front', 'right', 'iso']),
     measure: [],
     describe: [],
@@ -607,12 +625,13 @@ export async function planAssembly({
     context: null,
     assembly: {
       name: report.name,
+      plan,
       report,
       stages,
       warnings,
       placements: placement.placements,
       seams: seamChecks.filter((item) => item.ok).map((item) => ({ a: item.a, b: item.b, relation: item.relation, distance: item.distance })),
-      samplePoints: samples.reduce((total, item) => total + (item.results?.length ?? 0), 0),
+      samplePoints: [...samples.values()].flat().reduce((total, item) => total + (item.results?.length ?? 0), 0),
       roleContext: roleContext.stats,
       mock: config.provider === 'mock',
     },

@@ -2,6 +2,31 @@
   "id": "slatted-park-bench",
   "name": "木条公园长椅",
   "summary": "1.65 m 宽的木条座椅，五根座板、三根斜靠背木条和双侧金属框架。",
+  "params": [
+    {
+      "key": "length",
+      "label": "座板长度",
+      "unit": "length",
+      "default": 1.65,
+      "min": 1.55,
+      "max": 2.05,
+      "step": 0.05
+    },
+    {
+      "key": "gap",
+      "label": "座板间隙",
+      "unit": "length",
+      "default": 0.01,
+      "min": 0.005,
+      "max": 0.02,
+      "step": 0.001
+    }
+  ],
+  "bindings": {
+    "f1.width": "length",
+    "f2.width": "length",
+    "f1.depth": "0.083 - gap"
+  },
   "features": [
     {
       "id": "seat-slats",

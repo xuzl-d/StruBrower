@@ -1,3 +1,4 @@
+import { runDocumentQueries } from './query';
 import { Vector3 } from 'three';
 import { buildElementModel } from '../../src/bim/geometry';
 import type { BimElement, ProjectDocument } from '../../src/bim/types';
@@ -36,7 +37,21 @@ export function evaluateDraftGeometry(document: ProjectDocument, ids: string[]) 
         // 贴花等平面模型允许有一轴厚度为零。
         if (size.toArray().filter((value) => value > 0).length < 2) throw new Error(`构件「${element.name}」几何退化`);
       }
+      let joints;
+      if (element.category === 'mesh' && element.assemblyJoints?.length) {
+        const requests = element.assemblyJoints.map(({ parent, child }) => ({
+          type: 'gap' as const, target: id, a: parent, b: child,
+        }));
+        const { results } = runDocumentQueries(document, requests) as { results: Array<Record<string, unknown>> };
+        for (const [i, result] of results.entries()) {
+          if (!result.ok || result.relation === 'gap') {
+            throw new Error(`装配断开 ${requests[i].a} → ${requests[i].b}，${result.error ?? '间隙 ' + result.distance + ' m'}`);
+          }
+        }
+        joints = results.map(({ a, b, relation, distance }) => ({ a, b, relation, distance }));
+      }
       return {
+        ...(joints ? { joints } : {}),
         id, name: element.name, status: 'evaluated',
         worldSize: size.toArray().map((value) => Number(value.toFixed(6))),
         triangles: Math.floor((geometry.index?.count ?? positions.count) / 3),
@@ -47,8 +62,15 @@ export function evaluateDraftGeometry(document: ProjectDocument, ids: string[]) 
   });
 }
 
-export function captureDraftGeometry(document: ProjectDocument, ids: string[], views: AiInspectView[]) {
-  const targets = document.elements.filter((item) => ids.includes(item.id) && item.visible !== false);
+export function captureDraftGeometry(document: ProjectDocument, ids: string[], views: AiInspectView[]): Array<{ label: string; dataUrl: string }> {
+  // 按视角先筛选构件，避免局部截图仍为整个场景生成网格。
+  if (views.length > 1 && views.some((view) => view.focus)) {
+    return views.flatMap((view) => captureDraftGeometry(document, ids, [view]));
+  }
+  const focus = views[0]?.focus;
+  const targets = document.elements.filter((item) => item.visible !== false &&
+    (focus ? item.id === focus || item.name === focus : ids.includes(item.id)));
+  if (focus && targets.length !== 1) throw new Error('聚焦目标不存在或重名，请指定唯一构件 ID');
   const models = targets.flatMap((element) => {
     const model = modelOf(document, element);
     return model ? [{ ...model, element }] : [];

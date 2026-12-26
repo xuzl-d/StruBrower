@@ -43,6 +43,8 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { pickByScreenRect, rectFromPoints } from './view/boxSelect';
 import { buildSnapCandidates, pickSnapCandidate, SNAP_LABELS } from './view/snapping';
 import type { SnapCandidate } from './view/snapping';
+import { geometryInputs, sameInputs } from './view/geometryCache';
+import type { ElementModel } from './bim/geometry';
 import { buildElementModel } from './bim/geometry';
 import { buildPrimitiveGeometry, defaultPrimitive } from './bim/primitives';
 import type { PrimitiveKind } from './bim/primitives';
@@ -148,6 +150,8 @@ interface ModelViewportProps {
 function snap(value: number, step: number): number {
   return Math.round(value / step) * step;
 }
+
+const meshCache = new WeakMap<Mesh, { model: ElementModel; inputs: unknown[]; appearance: string }>();
 
 function disposeMaterial(material: Mesh | Line) {
   const list = Array.isArray(material.material) ? material.material : [material.material];
@@ -306,7 +310,7 @@ function attachCamo(material: MeshStandardMaterial, pattern: SolidMaterial['patt
 /**
  * 特征级贴图 → Texture。只接受内联 data URL；`ai:<提示词>` 是服务端占位符，
  * 不该走到这里，忽略它比让浏览器拿提示词当图片地址发请求安全。
- * 每次 project 变化都会全量重建材质，因此这里不缓存 Texture —— disposeMaterial()
+ * 材质由各自的网格持有，因此这里不跨网格缓存 Texture —— disposeMaterial()
  * 会连 map 一起释放，缓存反而会留下已 dispose 的对象。
  */
 function solidMapTexture(
@@ -332,7 +336,7 @@ function solidMapTexture(
  *   但粗糙度 / 金属度仍然按零件走，这样「看颜色找构件」和「看质感」两件事不打架。
  * - 有 map 时贴图乘在 color 上；没显式写 color 就改成白色，避免被构件灰染暗。
  */
-function featureMaterial(
+export function featureMaterial(
   entry: SolidMaterial | null,
   surface: { color: string; opacity: number; roughness: number; metalness: number },
   lockedColor: boolean,
@@ -1463,14 +1467,20 @@ export default function ModelViewport(props: ModelViewportProps) {
   useEffect(() => {
     const models = modelsRef.current;
     if (!models) return;
-    disposeGroup(models);
-    models.clear();
+    const remaining = new Map<string, Mesh>();
+    for (const child of models.children) {
+      if (child instanceof Mesh) remaining.set(child.userData.elementId, child);
+    }
     for (const element of project.elements) {
       // 楼层范围过滤：current 模式只画底部约束（levelId）在工作标高上的构件
       if (renderLevelId && element.levelId !== renderLevelId) continue;
       // 可见性 = 构件自身 visible && 图层可见 && 类别可见（Revit VV 语义）
       if (!isElementVisible(project, element)) continue;
-      const model = buildElementModel(project, element);
+      const old = remaining.get(element.id);
+      const inputs = geometryInputs(project, element);
+      const cached = old && meshCache.get(old);
+      const reuse = cached && sameInputs(cached.inputs, inputs);
+      const model = reuse ? cached.model : buildElementModel(project, element);
       if (!model) continue;
       const { geometry, materials } = model;
       const vertexColors = element.category === 'mesh' ? element.vertexColors : undefined;
@@ -1484,6 +1494,13 @@ export default function ModelViewport(props: ModelViewportProps) {
       // 图层 / 类别颜色替换优先于零件自定义色（否则图层着色对特征实体失效）
       // featureMaterial 内部的 lockedColor 同样判断 colorLock；方案色已写进 surface.color，零件色在 project 方案下才生效
       const materialLocked = lockedColor || paletteColor !== null;
+      const appearance = JSON.stringify([surface, materialLocked]);
+      if (old && reuse && cached.appearance === appearance) {
+        old.userData.elementName = element.name;
+        old.userData.layerId = element.layerId;
+        remaining.delete(element.id);
+        continue;
+      }
       let material: MeshStandardMaterial | MeshBasicMaterial | Array<MeshStandardMaterial | MeshBasicMaterial>;
       if (decal) {
         material = decalMaterial(decal, surface.opacity);
@@ -1498,6 +1515,12 @@ export default function ModelViewport(props: ModelViewportProps) {
         material = single;
       }
       const mesh = new Mesh(geometry, material);
+      meshCache.set(mesh, { model, inputs, appearance });
+      if (old && reuse) {
+        disposeMaterial(old);
+        models.remove(old);
+        remaining.delete(element.id);
+      }
       mesh.userData.elementId = element.id;
       // 名字也存一份：AI 说「聚焦到夹头」时不用回查（这个 effect 的闭包拿不到最新 project）
       mesh.userData.elementName = element.name;
@@ -1508,7 +1531,12 @@ export default function ModelViewport(props: ModelViewportProps) {
       if (decal) mesh.renderOrder = 2;
       models.add(mesh);
     }
+    for (const stale of remaining.values()) {
+      models.remove(stale);
+      disposeObject(stale);
+    }
     applySelection(models, selection, settingsRef.current.highlightColor);
+    needsRenderRef.current = true;
   }, [project, settings.colorScheme, renderLevelId]);
 
   /* 背景色 / 地面网格显示 */

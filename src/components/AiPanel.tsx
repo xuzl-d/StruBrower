@@ -620,7 +620,6 @@ export default function AiPanel({
   const lastPlanRef = useRef<{ id: string; dbId: string | null } | null>(null);
   const draftRef = useRef<AiDraft | null>(null);
   const draftMessagesRef = useRef<Array<{ id: string; dbId: string | null }>>([]);
-  const parkedDraftsRef = useRef(new Map<string, { draft: AiDraft; messages: typeof draftMessagesRef.current }>());
   const [draftVersion, setDraftVersion] = useState(0);
 
   /* ---------- 会话（历史对话） ---------- */
@@ -882,39 +881,44 @@ export default function AiPanel({
     }
   };
 
-  const releaseDraft = () => {
+  const releaseDraft = async () => {
     const previous = draftRef.current;
-    draftRef.current = null;
-    draftMessagesRef.current = [];
-    setDraftVersion(0);
-    if (previous) void aiApi.discardDraft(projectId, previous).catch(() => {});
+    if (!previous) return;
+    try {
+      await aiApi.discardDraft(projectId, previous);
+      if (draftRef.current === previous) switchDraft();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '放弃草稿失败');
+    }
   };
 
-  const switchDraft = (nextId?: string) => {
-    const currentId = conversationRef.current;
-    if (currentId && draftRef.current) {
-      parkedDraftsRef.current.set(currentId, { draft: draftRef.current, messages: draftMessagesRef.current });
-    }
-    const parked = nextId ? parkedDraftsRef.current.get(nextId) : undefined;
-    if (nextId) parkedDraftsRef.current.delete(nextId);
-    draftRef.current = parked?.draft ?? null;
-    draftMessagesRef.current = parked?.messages.map((message) => ({
-      ...message, id: message.dbId ? `db-${message.dbId}` : message.id,
-    })) ?? [];
-    setDraftVersion(parked?.draft.version ?? 0);
+  const switchDraft = (draft?: AiDraft) => {
+    draftRef.current = draft ?? null;
+    draftMessagesRef.current = (draft?.messageIds ?? []).map((dbId) => ({ id: `db-${dbId}`, dbId }));
+    setDraftVersion(draft?.version ?? 0);
+  };
+
+  const exportDraft = () => {
+    const draft = draftRef.current;
+    if (!draft) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(draft.document)], { type: 'application/json' }));
+    link.download = `${draft.document.name}-草稿-v${draft.version}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
 
   const openConversation = async (id: string) => {
     // 生成中切走会话，回来的结果会落到另一个会话的消息流里，直接挡住
     if (busy) return;
     try {
-      const { conversation } = await aiApi.conversation(id);
+      const { conversation, recovery } = await aiApi.conversation(id);
       setConversationId(conversation.id);
       rememberConversation(conversation.id);
       setHistoryOpen(false);
       const stored = conversation.messages ?? [];
       const loaded = stored.filter((item) => !item.internal).map(toChatMessage);
-      switchDraft(conversation.id);
+      switchDraft(recovery);
       setMessages(loaded);
       // 刷新页面后也接着用上一次的硬标准：从最近一条带清单的回执里恢复
       const withCriteria = [...stored].reverse().find((item) => Array.isArray(item.criteria) && item.criteria.length);
@@ -1446,6 +1450,10 @@ export default function AiPanel({
       || (userImages.length ? '请参照这张图片把这个产品建出来（尺寸按图上比例估算）。' : '')
       || (userFiles.length ? '请参考这几个附件里的内容，把模型建出来。' : '');
     if (!content || busy) return;
+    if (draftRef.current?.stale) {
+      setError('项目版本已变化，请先导出草稿或新建会话。');
+      return;
+    }
     const continueTask = isContinuation(content);
     const pastInstructions = messages.filter((message) => message.role === 'user' && !isContinuation(message.text));
     const currentInstructions = [...pastInstructions.map((message) => message.text), ...(!continueTask ? [content] : [])];
@@ -1553,7 +1561,7 @@ export default function AiPanel({
         apply: async (ops) => {
           if (baseRev === undefined) throw new Error('服务端需要更新后才能生成可验收的草稿');
           setPhase(`第 ${roundNo} 步：正在生成草稿几何…`);
-          const draft = await aiApi.previewDraft(projectId, ops, baseRev, draftRef.current);
+          const draft = await aiApi.previewDraft(projectId, ops, baseRev, draftRef.current, conversationRef.current, lastPlanRef.current?.dbId);
           draftRef.current = draft;
           setDraftVersion(draft.version);
           if (lastPlanRef.current) draftMessagesRef.current.push(lastPlanRef.current);
@@ -1657,7 +1665,7 @@ export default function AiPanel({
       const note = submitted ? `${agentNote(run, false)} 已提交到项目。` : agentNote(run, Boolean(draftRef.current));
       if (note) setMessages((current) => [...current, { id: newId(), role: 'system', text: note }]);
     } catch (caught) {
-      if (caught instanceof ApiError && draftRef.current && [404, 409].includes(caught.status)) releaseDraft();
+      if (caught instanceof ApiError && draftRef.current && caught.status === 404) switchDraft();
       const message = caught instanceof Error ? caught.message : 'AI 调用失败';
       if (message.includes('已停止生成') || stopRef.current) {
         setMessages((current) => [...current, {
@@ -2104,8 +2112,9 @@ export default function AiPanel({
 
       {draftVersion ? (
         <div className="ai-warning">
-          <span>草稿 v{draftVersion} 已保留</span>
-          <button type="button" disabled={busy} onClick={() => void send('继续')}>继续修改</button>
+          <span>草稿 v{draftVersion} {draftRef.current?.stale ? '项目版本已变，请导出或放弃草稿' : '已保留'}</span>
+          <button type="button" onClick={exportDraft}>导出草稿</button>
+          <button type="button" disabled={busy || draftRef.current?.stale} onClick={() => void send('继续')}>继续修改</button>
           <button type="button" disabled={busy} onClick={releaseDraft}>放弃草稿</button>
         </div>
       ) : null}

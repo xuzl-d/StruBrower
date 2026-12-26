@@ -698,6 +698,8 @@ export interface ParametricModel {
 
 /** 未参数化的导入几何（STEP/OBJ/布尔结果）或参数化基本体。 */
 export interface MeshInstance extends ElementBase {
+  /** AI 装配的顶层特征局部锚点，服务端续改时重新定位。 */
+  assemblyJoints?: Array<{ child: string; parent: string; from: Vec3; to: Vec3; offset: Vec3 }>;
   category: 'mesh';
   /** 参数化基本体存在时 positions / indices 可为空，几何按参数实时生成 */
   positions: number[];

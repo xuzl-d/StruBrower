@@ -35,6 +35,8 @@ function solidSummary(element, maxFeatures = 48) {
   const constraint = constraintSummary(element);
   return {
     featureCount: features.length,
+    ...(element.parametric ? { parametric: element.parametric } : {}),
+    ...(element.assemblyJoints?.length ? { joints: element.assemblyJoints } : {}),
     ...(constraint ? { constraints: constraint } : {}),
     features: features.slice(0, maxFeatures).map((feature, index) => ({
       index: index + 1,
