@@ -5,6 +5,9 @@ declare const process: { env: Record<string, string | undefined> };
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: { input: { main: 'index.html', nezha: 'nezha.html' } },
+  },
   server: {
     proxy: {
       // 开发时把 API 请求代理到本地 Node 服务（npm run server / npm run dev:all）

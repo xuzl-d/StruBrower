@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+    <meta name="theme-color" content="#0b1523"/>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Cpath fill='%23fc5335' d='M18 35C0 28 10 19 4 13Q14 15 18 35M18 35Q21 17 32 13C26 21 36 26 18 35M18 28C8 12 22 11 18 1Q30 10 18 28'/%3E%3C/svg%3E"/>
+    <link rel="stylesheet" href="/src/nezha/stage.css"/>
+    <title>哪吒 · 浴火</title>
+  </head>
+  <body>
+    <canvas id="stage" aria-label="哪吒三维模型。拖动旋转，滚轮或双指缩放，点脸眨眼。" tabindex="0"></canvas>
+    <div id="loading" role="status">正在绘制哪吒…</div>
+    <div id="measurements" hidden>
+      <svg id="landmarks" width="100%" height="100%" aria-hidden="true"></svg>
+      <div id="readout"></div>
+    </div>
+    <nav class="stance" aria-label="核对姿势" hidden>
+      <button data-pose="stand" aria-pressed="true">站姿</button>
+      <button data-pose="flight" aria-pressed="false">腾空</button>
+    </nav>
+    <header>
+      <div class="signature"><h1>哪吒</h1><span>浴火</span></div>
+    </header>
+    <nav class="finish" aria-label="显示方式">
+      <button data-mode="full" aria-pressed="true">着色</button>
+      <button data-mode="studio" title="保持当前机位，切换中性棚光（L）" aria-pressed="false">棚光</button>
+      <button data-mode="shape" title="隐藏道具，用正交镜头检查身体比例" aria-pressed="false">比例</button>
+      <button data-mode="clay" aria-pressed="false">素模</button>
+      <button data-mode="mesh" aria-pressed="false">线框</button>
+    </nav>
+    <footer>
+      <div class="icons play">
+        <button id="play" title="暂停动作（空格）" aria-label="暂停动作">
+          <svg viewBox="0 0 24 24"><path class="pause" d="M8 5v14m8-14v14" stroke-width="2.6"/><path class="resume" fill="currentColor" d="M7 5l11 7-11 7Z"/></svg>
+        </button>
+        <button id="orbit" title="自动环绕" aria-label="自动环绕" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M7 10c-3 .6-5 2-5 3.8C2 16 6.4 18 12 18s10-2 10-4.2c0-1.7-2-3.2-5.2-3.8M10 15l-3 3 3 3"/><circle cx="12" cy="8" r="4.5"/></svg>
+        </button>
+        <button id="ruler" title="显示或隐藏关节间距" aria-pressed="true" hidden>
+          <svg viewBox="0 0 24 24"><circle cx="5" cy="17.5" r="2.5"/><circle cx="10.8" cy="6" r="2.5"/><circle cx="19" cy="16" r="2.5"/><path d="m6.3 15.3 3.3-7.1m2.9-.2 4.9 6.1"/></svg>关节
+        </button>
+        <button id="react" title="眨眼（也可以点哪吒的脸）" aria-label="眨眼">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M6.9 10.5q1.5-2.4 3.1 0M15.4 9.3v1.1M8.5 14q3.5 4.7 7 0"/></svg>
+        </button>
+      </div>
+      <nav class="views" aria-label="镜头">
+        <button data-view="hero" aria-pressed="true" title="回到全景（R）">全景</button>
+        <button data-view="rear34" aria-pressed="false" title="查看右后侧的肢体关系">背侧</button>
+        <button data-view="face" aria-pressed="false">神态</button>
+        <button data-view="hair" aria-pressed="false" title="观察发束与细发受光">发丝</button>
+        <button data-view="spear" aria-pressed="false">火尖枪</button>
+        <button data-view="wheels" aria-pressed="false">风火轮</button>
+      </nav>
+      <nav class="views angles" aria-label="正交视角" hidden>
+        <button data-view="front" aria-pressed="false">正面</button>
+        <button data-view="left" aria-pressed="false">左侧</button>
+        <button data-view="rear" aria-pressed="false">背面</button>
+        <button data-view="right" aria-pressed="false">右侧</button>
+        <button data-view="above" aria-pressed="false">俯视</button>
+        <button data-view="below" aria-pressed="false">仰视</button>
+      </nav>
+      <div class="icons tools">
+        <button id="shot" title="保存无界面高清图片" aria-label="保存图片">
+          <svg viewBox="0 0 24 24"><path d="M3 7h4l1.7-3h6.6L17 7h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg>
+        </button>
+        <button id="save" title="导出当前姿势的 GLB 模型" aria-label="导出 GLB">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 16v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/></svg>
+        </button>
+        <button id="screen" title="切换全屏" aria-label="切换全屏">
+          <svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5"/></svg>
+        </button>
+      </div>
+    </footer>
+    <div id="toast" role="status"></div>
+    <script type="module" src="/src/nezha/main.ts"></script>
+  </body>
+</html>
