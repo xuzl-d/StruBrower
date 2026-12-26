@@ -3,6 +3,7 @@ import type { ProjectSummary } from '../../bim/document';
 import { adminApi } from '../../data';
 import type { AuthUser } from '../../data';
 import type { ViewSettings } from '../../settings';
+import { MenuIndicator } from '../MenuMotion';
 import ProfileSection from './ProfileSection';
 import SecuritySection from './SecuritySection';
 import ProjectsSection from './ProjectsSection';
@@ -274,6 +275,7 @@ export default function AccountCenter({
           </div>
 
           <nav className="account-nav-list">
+            <MenuIndicator selector=".account-nav-item.active" active={section} />
             {localMode ? null : renderNavGroup('账号', accountNav)}
             {renderNavGroup('工作区', workNav)}
             {isSystemAdmin ? renderNavGroup('系统管理', adminNav) : null}

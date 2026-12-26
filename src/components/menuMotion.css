@@ -1,0 +1,63 @@
+/* 沿用原来的选中颜色、边框和间距，将背景放在可移动的独立层。 */
+.ribbon-tabs, .account-nav-list, .menu-rows {
+  position: relative;
+  isolation: isolate;
+}
+
+.menu-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  pointer-events: none;
+  transition: transform 240ms cubic-bezier(.2, .75, .25, 1), width 200ms ease, height 200ms ease;
+}
+
+.ribbon-tabs .menu-indicator { background: #182231; border-bottom: 2px solid #5b9bff; }
+.ribbon-tab.active { background: transparent; border-bottom-color: transparent; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .menu-rows > .menu-indicator { transition-property: transform, height; }
+}
+.menu-rows:has(.view-row) > .menu-indicator { background: #1f3350; border-left: 2px solid #5b9bff; }
+.view-row.active { background: transparent; border-left-color: transparent; }
+.menu-rows:has(.level-row) > .menu-indicator { background: #203553; }
+.level-row.selected { background: transparent; }
+
+.account-nav-list .menu-indicator {
+  z-index: 1;
+  border: 1px solid #2b4c73;
+  border-radius: 6px;
+  background: #17263a;
+}
+.account-nav-list:has(.account-nav-item.active:hover) .menu-indicator { border-color: #4f7dae; }
+.account-page .account-nav-list .account-nav-item.active { border-color: transparent; background: transparent; }
+.account-nav-item > *, .account-nav-title { position: relative; z-index: 2; }
+
+.tree-caret { transition: transform 200ms ease; }
+.tree-caret.folded { transform: rotate(-90deg); }
+.menu-branch {
+  display: grid;
+  grid-template-rows: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  transition: grid-template-rows 230ms cubic-bezier(.2, .75, .25, 1);
+}
+.menu-branch[inert] { grid-template-rows: 0fr; }
+.menu-rows { min-height: 0; overflow-y: clip; }
+.menu-branch[inert] > .menu-rows { opacity: 0; transition: opacity 140ms ease; }
+/* 长列表只为首屏条目建立动画，其余部分随容器展开。 */
+.menu-branch:not([inert]) > .menu-rows > :nth-child(-n+24):not(.menu-indicator) {
+  animation-name: menu-row-enter;
+  animation-duration: 130ms;
+  animation-fill-mode: backwards;
+}
+.menu-rows > :nth-child(2 of :not(.menu-indicator)) { animation-delay: 22ms; }
+.menu-rows > :nth-child(3 of :not(.menu-indicator)) { animation-delay: 44ms; }
+.menu-rows > :nth-child(4 of :not(.menu-indicator)) { animation-delay: 66ms; }
+.menu-rows > :nth-child(n+5 of :not(.menu-indicator)) { animation-delay: 88ms; }
+@keyframes menu-row-enter { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .menu-indicator, .ribbon-tab, .tree-caret, .menu-branch, .menu-branch[inert] > .menu-rows { transition: none; }
+  .menu-branch:not([inert]) > .menu-rows > :nth-child(-n+24):not(.menu-indicator) { animation: none; }
+}

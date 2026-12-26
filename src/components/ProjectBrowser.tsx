@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
+import { MenuBranch, MenuIndicator } from './MenuMotion';
 import { sortedLevels } from '../bim/document';
 import { categoryLabels } from '../bim/types';
 import type { BimElement, ElementCategory, ProjectDocument } from '../bim/types';
@@ -127,7 +128,7 @@ export default function ProjectBrowser({
   const typeName = (element: BimElement): string =>
     project.types.find((type) => type.id === element.typeId)?.name ?? (element.category === 'mesh' ? element.source : '未指定类型');
 
-  const caret = (key: string) => <span className="tree-caret">{collapsed[key] ? '›' : '⌄'}</span>;
+  const caret = (key: string) => <span className={`tree-caret${collapsed[key] ? ' folded' : ''}`} aria-hidden>⌄</span>;
 
   return (
     <aside
@@ -156,8 +157,9 @@ export default function ProjectBrowser({
           <div className="tree-section-title" onClick={() => toggleSection('views')} title="点击折叠/展开">
             {caret('views')} 视图 <em>{project.levels.length + 1}</em>
           </div>
-          {!collapsed.views ? (
+          <MenuBranch open={!collapsed.views}>{() => (
             <>
+              <MenuIndicator selector=".view-row.active" active={viewKind === '3d' ? '3d' : viewLevelId} />
               <div className={`view-row ${viewKind === '3d' ? 'active' : ''}`} onClick={onActivate3d}>
                 <span className="view-glyph">◈</span> 三维视图
               </div>
@@ -171,7 +173,7 @@ export default function ProjectBrowser({
                 </div>
               ))}
             </>
-          ) : null}
+          )}</MenuBranch>
         </section>
 
         <section className="browser-section">
@@ -183,20 +185,25 @@ export default function ProjectBrowser({
               title="添加标高"
             >＋</button>
           </div>
-          {!collapsed.levels ? orderedLevels.map((level) => (
-            <div
-              key={level.id}
-              className={`level-row ${selectedLevelId === level.id ? 'selected' : ''} ${activeLevelId === level.id ? 'current' : ''}`}
-              onClick={() => onSelectLevel(level.id)}
-              onContextMenu={(event) => openMenu(event, { kind: 'level', id: level.id, label: `标高 ${level.name}` })}
-              title="单击选中标高；右键删除"
-            >
-              <span className="level-glyph">▭</span>
-              <span className="level-name">{level.name}</span>
-              <span className="level-elevation">{level.elevation.toFixed(2)} m</span>
-              {activeLevelId === level.id ? <span className="level-badge">当前</span> : null}
-            </div>
-          )) : null}
+          <MenuBranch open={!collapsed.levels}>{() => (
+            <>
+              <MenuIndicator selector=".level-row.selected" active={selectedLevelId} />
+              {orderedLevels.map((level) => (
+                <div
+                  key={level.id}
+                  className={`level-row ${selectedLevelId === level.id ? 'selected' : ''} ${activeLevelId === level.id ? 'current' : ''}`}
+                  onClick={() => onSelectLevel(level.id)}
+                  onContextMenu={(event) => openMenu(event, { kind: 'level', id: level.id, label: `标高 ${level.name}` })}
+                  title="单击选中标高；右键删除"
+                >
+                  <span className="level-glyph">▭</span>
+                  <span className="level-name">{level.name}</span>
+                  <span className="level-elevation">{level.elevation.toFixed(2)} m</span>
+                  {activeLevelId === level.id ? <span className="level-badge">当前</span> : null}
+                </div>
+              ))}
+            </>
+          )}</MenuBranch>
         </section>
 
         <section className="browser-section">
@@ -210,7 +217,7 @@ export default function ProjectBrowser({
               >清空</button>
             ) : null}
           </div>
-          {!collapsed.grids ? (
+          <MenuBranch open={!collapsed.grids}>{() => (
             project.grids.length === 0 ? (
               <div className="browser-hint">使用「轴网」工具在视口中绘制两条点</div>
             ) : (
@@ -231,7 +238,7 @@ export default function ProjectBrowser({
                 </div>
               ))
             )
-          ) : null}
+          )}</MenuBranch>
         </section>
 
         <section className="browser-section">
@@ -243,7 +250,7 @@ export default function ProjectBrowser({
               title="打开图层管理器 / 可见性图形 (VV)"
             >⚙</button>
           </div>
-          {!collapsed.layers ? (project.layers ?? []).map((layer) => (
+          <MenuBranch open={!collapsed.layers}>{() => (project.layers ?? []).map((layer) => (
             <div
               className={`grid-row ${layer.visible ? '' : 'layer-hidden'}`}
               key={layer.id}
@@ -259,7 +266,7 @@ export default function ProjectBrowser({
                 title={layer.visible ? '隐藏图层' : '显示图层'}
               >{layer.visible ? '◉' : '⊘'}</button>
             </div>
-          )) : null}
+          ))}</MenuBranch>
         </section>
 
         <section className="browser-section">
@@ -271,7 +278,7 @@ export default function ProjectBrowser({
               title="打开材质浏览器 (MA)"
             >⚙</button>
           </div>
-          {!collapsed.materials ? project.materials.map((material) => (
+          <MenuBranch open={!collapsed.materials}>{() => project.materials.map((material) => (
             <div
               className="grid-row"
               key={material.id}
@@ -281,14 +288,14 @@ export default function ProjectBrowser({
               <span className="layer-dot" style={{ background: material.color, opacity: (material.opacity ?? 100) / 100 }} />
               <span className="grid-name">{material.name}</span>
             </div>
-          )) : null}
+          ))}</MenuBranch>
         </section>
 
         <section className="browser-section">
           <div className="tree-section-title" onClick={() => toggleSection('elements')} title="点击折叠/展开">
             {caret('elements')} 构件 <em>{project.elements.length}</em>
           </div>
-          {!collapsed.elements ? (
+          <MenuBranch open={!collapsed.elements}>{() => (
             project.elements.length === 0 ? (
               <div className="empty-tree">
                 <div className="empty-glyph">◇</div>
@@ -308,7 +315,7 @@ export default function ProjectBrowser({
                       {categoryLabels[category]}
                       <em>{items.length}</em>
                     </div>
-                    {!collapsed[groupKey] ? items.map((element) => (
+                    <MenuBranch open={!collapsed[groupKey]}>{() => items.map((element) => (
                       <div
                         className={`tree-row ${selection.includes(element.id) ? 'selected' : ''}`}
                         key={element.id}
@@ -332,12 +339,12 @@ export default function ProjectBrowser({
                           {element.visible ? '◉' : '⊘'}
                         </button>
                       </div>
-                    )) : null}
+                    ))}</MenuBranch>
                   </div>
                 );
               })
             )
-          ) : null}
+          )}</MenuBranch>
         </section>
       </div>
 

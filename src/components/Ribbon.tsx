@@ -1,3 +1,4 @@
+import { MenuIndicator } from './MenuMotion';
 import type { Tool, ViewKind } from '../ModelViewport';
 import type { ModifyCommandId } from '../bim/modify';
 import { MODIFY_LABELS, MODIFY_SHORTCUTS } from '../bim/modify';
@@ -148,6 +149,7 @@ export default function Ribbon({
   return (
     <div className="ribbon-wrap">
       <div className="ribbon-tabs" role="tablist">
+        <MenuIndicator selector=".ribbon-tab.active" active={tab} />
         {TABS.map((item) => (
           <button
             key={item.id}
